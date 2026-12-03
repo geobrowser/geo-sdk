@@ -557,6 +557,12 @@ export function createGeoClient(params: CreateGeoClientParams): Client {
        * Fetches the rank's current votes and builds ops that supersede them with
        * the new ordered votes.
        *
+       * Pass `target` and `rankingPropertyId` to set what the ballot ranks for
+       * ("Ranked for" + "Ranking property"); the pair is re-emitted in every
+       * update's edit. Without them, a rank that already has a pair keeps it
+       * (it is deleted and written again), and other ranks (including Ranking
+       * Block ballots) get votes only.
+       *
        * @example
        * ```ts
        * const { ops } = await geo.ranks.update({
@@ -566,6 +572,15 @@ export function createGeoClient(params: CreateGeoClientParams): Client {
        *     { entityId: movie2Id, spaceId },
        *     { entityId: movie1Id, spaceId },
        *   ],
+       * });
+       *
+       * // A ballot ranking a topic's claims for a ranking property
+       * await geo.ranks.update({
+       *   rankId,
+       *   rankType: 'ORDINAL',
+       *   target: { entityId: topicId, spaceId: topicSpaceId },
+       *   rankingPropertyId: topClaimsPropertyId,
+       *   votes: [{ entityId: claim1Id, spaceId: topicSpaceId }],
        * });
        * ```
        */
