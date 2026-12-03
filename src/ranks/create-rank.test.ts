@@ -7,6 +7,8 @@ import {
   RANK_TYPE,
   RANK_TYPE_PROPERTY,
   RANK_VOTES_RELATION_TYPE,
+  RANKED_FOR_RELATION_TYPE,
+  RANKING_PROPERTY_RELATION_TYPE,
   TYPES_PROPERTY,
   VOTE_ORDINAL_VALUE_PROPERTY,
   VOTE_WEIGHTED_VALUE_PROPERTY,
@@ -372,6 +374,142 @@ describe('createRank', () => {
           votes: [{ entityId: movie1Id, spaceId }],
         }),
       ).toThrow('Invalid id: "invalid" for `blockId` in `createRank`');
+    });
+  });
+
+  describe('ranking target', () => {
+    const topicId = Id('3c9a1f2e-7b4d-4e8a-9f10-2a3b4c5d6e7f');
+    const topicSpaceId = Id('7d6c5b4a-3928-4170-8a9b-0c1d2e3f4a5b');
+    const rankingPropertyId = Id('5e4d3c2b-1a09-4f8e-8d7c-6b5a49382716');
+    const blockId = Id('9f8e7d6c-5b4a-4938-8271-605f4e3d2c1b');
+    const target = { entityId: topicId, spaceId: topicSpaceId };
+
+    const relationsOfType = (ops: Array<{ type: string }>, typeId: string) =>
+      ops.filter(
+        (op): op is CreateRelation =>
+          op.type === 'createRelation' && (op as CreateRelation).relationType.every((b, i) => b === toGrcId(typeId)[i]),
+      );
+
+    it('emits Ranked for and Ranking property after the type relation and before the votes', () => {
+      const rank = createRank({
+        name: 'Top claims ballot',
+        rankType: 'ORDINAL',
+        target,
+        rankingPropertyId,
+        votes: [{ entityId: movie1Id, spaceId }],
+      });
+
+      // rank entity + type relation + Ranked for + Ranking property + vote relation + vote entity
+      expect(rank.ops).toHaveLength(6);
+      expect((rank.ops[1] as CreateRelation).relationType).toEqual(toGrcId(TYPES_PROPERTY));
+
+      const rankedFor = rank.ops[2] as CreateRelation;
+      expect(rankedFor.type).toBe('createRelation');
+      expect(rankedFor.from).toEqual(toGrcId(rank.id));
+      expect(rankedFor.to).toEqual(toGrcId(topicId));
+      expect(rankedFor.toSpace).toEqual(toGrcId(topicSpaceId));
+      expect(rankedFor.relationType).toEqual(toGrcId(RANKED_FOR_RELATION_TYPE));
+
+      const property = rank.ops[3] as CreateRelation;
+      expect(property.type).toBe('createRelation');
+      expect(property.from).toEqual(toGrcId(rank.id));
+      expect(property.to).toEqual(toGrcId(rankingPropertyId));
+      expect(property.toSpace).toBeUndefined();
+      expect(property.relationType).toEqual(toGrcId(RANKING_PROPERTY_RELATION_TYPE));
+
+      expect((rank.ops[4] as CreateRelation).relationType).toEqual(toGrcId(RANK_VOTES_RELATION_TYPE));
+      expect(rank.ops[5]?.type).toBe('createEntity');
+    });
+
+    it('emits the rank, its type and both links for an empty ballot', () => {
+      const rank = createRank({ name: 'Empty ballot', rankType: 'ORDINAL', target, rankingPropertyId, votes: [] });
+
+      expect(rank.ops).toHaveLength(4);
+      expect(relationsOfType(rank.ops, RANKED_FOR_RELATION_TYPE)).toHaveLength(1);
+      expect(relationsOfType(rank.ops, RANKING_PROPERTY_RELATION_TYPE)).toHaveLength(1);
+      expect(rank.voteIds).toHaveLength(0);
+    });
+
+    it('emits no links when target is omitted', () => {
+      const rank = createRank({ name: 'No target', rankType: 'ORDINAL', votes: [{ entityId: movie1Id, spaceId }] });
+
+      expect(rank.ops).toHaveLength(4);
+      expect(relationsOfType(rank.ops, RANKED_FOR_RELATION_TYPE)).toHaveLength(0);
+      expect(relationsOfType(rank.ops, RANKING_PROPERTY_RELATION_TYPE)).toHaveLength(0);
+    });
+
+    it('keeps a block ballot op-for-op unchanged (rank, type, block link, votes)', () => {
+      const rank = createRank({
+        name: 'Block',
+        rankType: 'ORDINAL',
+        blockId,
+        votes: [{ entityId: movie1Id, spaceId }],
+      });
+
+      expect(rank.ops.map(op => op.type)).toEqual([
+        'createEntity',
+        'createRelation',
+        'createRelation',
+        'createRelation',
+        'createEntity',
+      ]);
+      expect((rank.ops[2] as CreateRelation).relationType).toEqual(toGrcId(RANK_BLOCK_RELATION_TYPE));
+      expect((rank.ops[3] as CreateRelation).relationType).toEqual(toGrcId(RANK_VOTES_RELATION_TYPE));
+    });
+
+    it('throws when target is passed without rankingPropertyId', () => {
+      expect(() =>
+        createRank({ name: 'Half', rankType: 'ORDINAL', target, votes: [{ entityId: movie1Id, spaceId }] }),
+      ).toThrow('`target` and `rankingPropertyId` must be passed together in `createRank`');
+    });
+
+    it('throws when rankingPropertyId is passed without target', () => {
+      expect(() =>
+        createRank({ name: 'Half', rankType: 'ORDINAL', rankingPropertyId, votes: [{ entityId: movie1Id, spaceId }] }),
+      ).toThrow('`target` and `rankingPropertyId` must be passed together in `createRank`');
+    });
+
+    it('throws when target is combined with blockId', () => {
+      expect(() =>
+        createRank({
+          name: 'Both',
+          rankType: 'ORDINAL',
+          blockId,
+          target,
+          rankingPropertyId,
+          votes: [{ entityId: movie1Id, spaceId }],
+        }),
+      ).toThrow("`target` can't be combined with `blockId` in `createRank`");
+    });
+
+    it('throws on an invalid target.entityId', () => {
+      expect(() =>
+        createRank({
+          name: 'Bad',
+          rankType: 'ORDINAL',
+          target: { entityId: 'invalid', spaceId: topicSpaceId },
+          rankingPropertyId,
+          votes: [],
+        }),
+      ).toThrow('Invalid id: "invalid" for `target.entityId` in `createRank`');
+    });
+
+    it('throws on an invalid target.spaceId', () => {
+      expect(() =>
+        createRank({
+          name: 'Bad',
+          rankType: 'ORDINAL',
+          target: { entityId: topicId, spaceId: 'invalid' },
+          rankingPropertyId,
+          votes: [],
+        }),
+      ).toThrow('Invalid id: "invalid" for `target.spaceId` in `createRank`');
+    });
+
+    it('throws on an invalid rankingPropertyId', () => {
+      expect(() =>
+        createRank({ name: 'Bad', rankType: 'ORDINAL', target, rankingPropertyId: 'invalid', votes: [] }),
+      ).toThrow('Invalid id: "invalid" for `rankingPropertyId` in `createRank`');
     });
   });
 

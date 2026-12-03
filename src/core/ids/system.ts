@@ -288,6 +288,12 @@ export const RANK_TYPE_PROPERTY = Id('48e01bc8324e48c2a6c9cab3f49290c6');
 export const RANK_VOTES_RELATION_TYPE = Id('19a4cfff45f24150abf2af0f43eb2eec');
 export const VOTE_ORDINAL_VALUE_PROPERTY = Id('49ee1b8918204e75a1ae38a2dcaad4a5');
 export const VOTE_WEIGHTED_VALUE_PROPERTY = Id('103701ddcabe4a8e835b10345327b647');
+/** "Ranked for": Rank → the entity the ballot ranks (e.g. a Topic), with `toSpace` set to the space it is seen in. */
+export const RANKED_FOR_RELATION_TYPE = Id('2cd2f29892a64d0d99fd84a9f29b9492');
+/** "Ranking property": Rank → the ranking property the ballot is for (e.g. Top claims). */
+export const RANKING_PROPERTY_RELATION_TYPE = Id('b298c8b3f16a49d2a0072ad2a9e01108');
+/** The "Ranking property" type, for properties a ballot can rank (e.g. Top claims). */
+export const RANKING_PROPERTY_TYPE = Id('8de484ef30a04ffea753c98f55afacf0');
 
 /** Ranking Block */
 export const RANKING_BLOCK_TYPE = Id('150db6defe2344f0805afa57502e2c32');
