@@ -190,7 +190,8 @@ export type UpdateRankClientParams = {
  * `rankingPropertyId`, all of the rank's current links are deleted and the given
  * pair is written (so a different target retargets the ballot). Without them, a
  * rank that already has a pair gets that same pair deleted and written again; a
- * rank with no pair gets votes only, exactly as before.
+ * rank with no pair, or linked to a Ranking Block, gets votes only, exactly as
+ * before.
  *
  * @example
  * ```ts
@@ -239,6 +240,14 @@ export async function update(
       );
     }
     return updateRank({ rankId, rankType, votes, existingVotes, target, rankingPropertyId, existingLinks });
+  }
+
+  if (relations.blockLinks.length > 0) {
+    // A Ranking Block ballot never carries a pair, so it gets votes only, as
+    // before. Reads aren't scoped by space, so any "Ranked for" / "Ranking
+    // property" seen here was published elsewhere and is neither re-sent
+    // (it would feed a second aggregate) nor allowed to block the update.
+    return updateRank({ rankId, rankType, votes, existingVotes });
   }
 
   const pair = existingPair(rankId, relations);

@@ -331,6 +331,41 @@ describe('geo.ranks', () => {
         expect(voteRelations(result.ops)).toHaveLength(1);
       });
 
+      it.each([
+        ['half a pair', pairNodes().slice(0, 1)],
+        ['a full pair', pairNodes()],
+      ])('without target, a block ballot with %s from elsewhere still gets votes only', async (_, links) => {
+        const fetch = respondWith(
+          votesPage(
+            [
+              { id: EXISTING_REL_1, entityId: EXISTING_VOTE_1 },
+              {
+                id: EXISTING_REL_2,
+                entityId: EXISTING_VOTE_2,
+                typeId: RANK_BLOCK_RELATION_TYPE,
+                toEntityId: BLOCK_ID,
+                toSpaceId: null,
+              },
+              ...links,
+            ],
+            { rankExists: true },
+          ),
+        );
+        const geo = createGeoClient({ network: customNetwork(), fetch });
+
+        const result = await geo.ranks.update({ rankId: RANK_ID, rankType: 'ORDINAL', votes: [vote] });
+
+        expect(result.ops.map(op => op.type)).toEqual([
+          'deleteRelation',
+          'deleteEntity',
+          'createRelation',
+          'createEntity',
+        ]);
+        expect(deletedIds(result.ops, 'deleteRelation')).toEqual([toGrcId(EXISTING_REL_1)]);
+        expect(relationsOfType(result.ops, RANKED_FOR_RELATION_TYPE)).toHaveLength(0);
+        expect(relationsOfType(result.ops, RANKING_PROPERTY_RELATION_TYPE)).toHaveLength(0);
+      });
+
       it('with target, deletes the votes and emits the pair before the new votes', async () => {
         const fetch = respondWith(votesPage([{ id: EXISTING_REL_1, entityId: EXISTING_VOTE_1 }], { rankExists: true }));
         const geo = createGeoClient({ network: customNetwork(), fetch });

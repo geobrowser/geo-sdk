@@ -560,7 +560,8 @@ export function createGeoClient(params: CreateGeoClientParams): Client {
        * Pass `target` and `rankingPropertyId` to set what the ballot ranks for
        * ("Ranked for" + "Ranking property"); the pair is re-emitted in every
        * update's edit. Without them, a rank that already has a pair keeps it
-       * (it is deleted and written again), and other ranks get votes only.
+       * (it is deleted and written again), and other ranks (including Ranking
+       * Block ballots) get votes only.
        *
        * @example
        * ```ts
