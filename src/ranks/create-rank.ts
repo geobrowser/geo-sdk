@@ -15,6 +15,7 @@ import {
 } from '../core/ids/system.js';
 import { Id } from '../id.js';
 import { assertValid, generate, toGrcId } from '../id-utils.js';
+import { buildRankLinkOps, validateRankLink } from './rank-link.js';
 import type { CreateRankParams, CreateRankResult } from './types.js';
 import { buildVoteOps, validateVotes } from './vote-ops.js';
 
@@ -35,6 +36,13 @@ import { buildVoteOps, validateVotes } from './vote-ops.js';
  * When `blockId` is provided, a `Rank → Ranking Block` relation is emitted to
  * associate the rank with a ranking block. The link may also be added later.
  *
+ * When `target` and `rankingPropertyId` are provided, the ballot ranks for that
+ * target: a "Ranked for" relation (Rank → `target.entityId`, `toSpace` =
+ * `target.spaceId`) and a "Ranking property" relation (Rank →
+ * `rankingPropertyId`) are emitted in the same edit, after the type relation and
+ * before the votes. The two must be passed together, and can't be combined with
+ * `blockId`.
+ *
  * @example
  * ```ts
  * // Create an ordinal rank (ordered list) - position derived from array order
@@ -49,6 +57,15 @@ import { buildVoteOps, validateVotes } from './vote-ops.js';
  *     { entityId: movie2Id, spaceId },  // 2nd place
  *     { entityId: movie3Id, spaceId },  // 3rd place
  *   ],
+ * });
+ *
+ * // Create a ballot ranking a topic's claims for a ranking property
+ * const { ops } = createRank({
+ *   name: 'My top claims',
+ *   rankType: 'ORDINAL',
+ *   target: { entityId: topicId, spaceId: topicSpaceId },
+ *   rankingPropertyId: topClaimsPropertyId,
+ *   votes: [{ entityId: claim1Id, spaceId: topicSpaceId }],
  * });
  *
  * // Create a weighted rank (scored list)
@@ -66,6 +83,8 @@ import { buildVoteOps, validateVotes } from './vote-ops.js';
  * @returns – {@link CreateRankResult}
  * @throws Will throw an error if any provided ID is invalid
  * @throws Will throw an error if any `(entityId, spaceId)` pair is duplicated in votes
+ * @throws Will throw an error if only one of `target` / `rankingPropertyId` is
+ *   passed, or `target` is combined with `blockId`
  */
 export const createRank = ({
   id: providedId,
@@ -73,6 +92,8 @@ export const createRank = ({
   description,
   rankType,
   blockId,
+  target,
+  rankingPropertyId,
   votes,
 }: CreateRankParams): CreateRankResult => {
   // Validate all input IDs
@@ -82,6 +103,7 @@ export const createRank = ({
   if (blockId) {
     assertValid(blockId, '`blockId` in `createRank`');
   }
+  validateRankLink({ target, rankingPropertyId, blockId }, 'createRank');
   validateVotes(votes, rankType, 'createRank');
 
   const id = providedId ?? generate();
@@ -148,6 +170,11 @@ export const createRank = ({
         relationType: toGrcId(RANK_BLOCK_RELATION_TYPE),
       }),
     );
+  }
+
+  // Optionally say what the ballot ranks for (target + ranking property)
+  if (target && rankingPropertyId) {
+    ops.push(...buildRankLinkOps(id, target, rankingPropertyId));
   }
 
   // Create vote relations + reified vote entities

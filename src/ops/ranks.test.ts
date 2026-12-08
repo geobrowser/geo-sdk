@@ -1,6 +1,11 @@
 import type { CreateRelation } from '@geoprotocol/grc-20';
 import { describe, expect, it } from 'vitest';
-import { RANK_BLOCK_RELATION_TYPE, RANK_VOTES_RELATION_TYPE } from '../core/ids/system.js';
+import {
+  RANK_BLOCK_RELATION_TYPE,
+  RANK_VOTES_RELATION_TYPE,
+  RANKED_FOR_RELATION_TYPE,
+  RANKING_PROPERTY_RELATION_TYPE,
+} from '../core/ids/system.js';
 import { toGrcId } from '../id-utils.js';
 import { create } from './ranks.js';
 
@@ -41,5 +46,20 @@ describe('Ops.ranks.create', () => {
     });
 
     expect(relationsOfType(result.ops, RANK_BLOCK_RELATION_TYPE)).toHaveLength(1);
+  });
+
+  it('passes target and rankingPropertyId through', () => {
+    const result = create({
+      name: 'Top claims ballot',
+      rankType: 'ORDINAL',
+      target: { entityId: MOVIE_2, spaceId: SPACE_ID },
+      rankingPropertyId: BLOCK_ID,
+      votes: [{ entityId: MOVIE_1, spaceId: SPACE_ID }],
+    });
+
+    const [rankedFor] = relationsOfType(result.ops, RANKED_FOR_RELATION_TYPE);
+    expect(rankedFor?.to).toEqual(toGrcId(MOVIE_2));
+    expect(rankedFor?.toSpace).toEqual(toGrcId(SPACE_ID));
+    expect(relationsOfType(result.ops, RANKING_PROPERTY_RELATION_TYPE)[0]?.to).toEqual(toGrcId(BLOCK_ID));
   });
 });
