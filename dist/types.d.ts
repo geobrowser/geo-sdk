@@ -1,0 +1,398 @@
+/**
+ * Shared TypeScript types for the unified Geo Relay HTTP/MCP API.
+ */
+export type GeoJsonValue = null | boolean | number | string | GeoJsonValue[] | {
+    [key: string]: GeoJsonValue;
+};
+export type GeoFetchLike = typeof fetch;
+export type GeoAuthTokenProvider = string | null | undefined | (() => string | null | undefined | Promise<string | null | undefined>);
+export interface GeoX402AcceptOption {
+    readonly scheme: string;
+    readonly network: string;
+    readonly maxAmountRequired: string;
+    readonly asset: string;
+    readonly payTo: string;
+    readonly resource: string;
+    readonly description?: string;
+    readonly maxTimeoutSeconds?: number;
+    readonly extra?: {
+        readonly creditsPerPayment?: number;
+        [key: string]: unknown;
+    };
+}
+export interface GeoX402Challenge {
+    readonly error: string;
+    readonly x402Version: number;
+    readonly accepts: readonly GeoX402AcceptOption[];
+    readonly freeAllotment?: {
+        readonly limit: number;
+        readonly remaining: number;
+        readonly resetAt: number;
+    };
+    readonly rawHeader?: string;
+}
+export interface GeoRateLimitInfo {
+    readonly limit?: number;
+    readonly remaining?: number;
+    readonly resetAt?: number;
+    readonly creditsRemaining?: number;
+    readonly paymentResponse?: string;
+}
+export type GeoPaymentHandler = (challenge: GeoX402Challenge, context: {
+    readonly url: string;
+    readonly path: string;
+    readonly method: string;
+}) => string | null | undefined | Promise<string | null | undefined>;
+export interface GeoX402TopUpResult {
+    readonly credited: number;
+    readonly creditsRemaining: number;
+    readonly freeRemaining: number;
+    readonly freeLimit: number;
+    readonly resetAt: number;
+}
+export interface GeoClientOptions {
+    /**
+     * Relay base URL. Defaults to `https://relay.geobrowser.io`.
+     * May also be a same-origin proxy prefix in browsers (e.g. `'/api/geo'`).
+     */
+    readonly relayUrl?: string;
+    /**
+     * Optional internal transport origin for server-to-server calls over loopback/VPC
+     * (e.g. `'http://127.0.0.1:8081'`). When set and different from `relayUrl`, the client sends
+     * `Host` derived from `relayUrl` (or explicit `hostHeader`).
+     */
+    readonly apiOrigin?: string;
+    /** Explicit `Host` header override when using `apiOrigin`. */
+    readonly hostHeader?: string;
+    /** Static bearer token (`geo_agt_...` or Relay session JWT) or async provider. */
+    readonly auth?: GeoAuthTokenProvider;
+    /** Extra default headers attached to every request. */
+    readonly headers?: Readonly<Record<string, string>>;
+    /** Custom `fetch` implementation (e.g. Next.js `fetch` or mock in tests). */
+    readonly fetch?: GeoFetchLike;
+    /** Default request timeout in milliseconds (default `10_000`). */
+    readonly timeoutMs?: number;
+    /**
+     * Optional x402 payment callback invoked when Relay answers `402 Payment Required` after
+     * exhausting the caller's free allotment. Return a signed `PAYMENT-SIGNATURE` header value to
+     * credit the caller's bucket and transparently retry the request once.
+     */
+    readonly onPaymentRequired?: GeoPaymentHandler;
+    /** Optional observer invoked whenever Relay returns `X-RateLimit-*` / credit headers. */
+    readonly onRateLimit?: (info: GeoRateLimitInfo) => void;
+}
+export interface GeoRequestOptions {
+    readonly signal?: AbortSignal;
+    readonly timeoutMs?: number;
+    readonly bearer?: string | null;
+    /** Explicit `PAYMENT-SIGNATURE` header attached to this request. */
+    readonly paymentSignature?: string;
+    readonly headers?: Readonly<Record<string, string>>;
+    /** Next.js fetch cache hint when running in Next.js RSC/Route Handlers. */
+    readonly next?: {
+        readonly revalidate?: number | false;
+        readonly tags?: string[];
+    };
+}
+export interface GeoNamedRef {
+    readonly id: string;
+    readonly name: string | null;
+}
+export interface GeoTypeSchema {
+    readonly id: string;
+    readonly name: string | null;
+    readonly description?: string | null;
+    readonly properties: readonly GeoNamedRef[];
+}
+export interface GeoPropertySchema {
+    readonly id: string;
+    readonly name: string | null;
+    readonly description?: string | null;
+    readonly valueType: string | null;
+    readonly targetTypes: readonly GeoNamedRef[];
+}
+export interface GeoSpaceSchema {
+    readonly spaceId: string;
+    readonly gqlHint?: string;
+    readonly types: readonly GeoTypeSchema[];
+    readonly properties: readonly GeoPropertySchema[];
+}
+export interface GeoPublicSpaceSummary {
+    readonly id: string;
+    readonly name: string;
+    readonly kind?: string;
+    readonly schema?: GeoSpaceSchema;
+}
+export interface GeoPublicSpacesResponse {
+    readonly scope?: 'public';
+    readonly query?: string;
+    readonly spaces: readonly GeoPublicSpaceSummary[];
+    readonly totalCached: number;
+}
+export interface GeoWorkspaceSummary {
+    readonly id: string;
+    readonly name: string;
+    readonly description?: string;
+    readonly visibility?: 'private' | 'shared' | 'public';
+    readonly state?: string;
+    readonly role?: 'owner' | 'editor' | 'viewer';
+    readonly revision?: number;
+    readonly parentId?: string | null;
+    readonly inherit?: 'same' | 'view' | 'none';
+}
+export interface GeoWorkspacesResponse {
+    readonly spaces: readonly GeoWorkspaceSummary[];
+    readonly next?: string;
+}
+export interface GeoSpaceAccess {
+    readonly spaceId: string;
+    readonly role: 'owner' | 'editor' | 'viewer' | 'none';
+    readonly revision?: number;
+    readonly access?: 'private' | 'team' | 'published';
+    readonly canRead?: boolean;
+    readonly canWrite?: boolean;
+    readonly canAdmin?: boolean;
+}
+export type GeoGqlParamScalar = boolean | number | string;
+export interface GeoGqlQueryInput {
+    /** One space ID or 1..32 space IDs to query as a unified graph. */
+    readonly spaceId?: string;
+    readonly spaceIds?: readonly string[];
+    /** Read-only ISO GQL query string. */
+    readonly query: string;
+    /**
+     * Named `$param` bindings. Pass entity references as `"id:<32-hex>"`
+     * (or use `geoRef(entityId)`).
+     */
+    readonly params?: Readonly<Record<string, GeoGqlParamScalar>>;
+    readonly limit?: number;
+    readonly cursor?: string;
+}
+export interface GeoGqlQuerySuccess {
+    readonly ok?: true;
+    readonly spaceIds: readonly string[];
+    readonly columns: readonly string[];
+    readonly rows: readonly Record<string, GeoJsonValue>[];
+    readonly rowCount: number;
+    readonly hasMore: boolean;
+    readonly nextCursor: string | null;
+}
+export interface GeoGqlQueryRefusal {
+    readonly ok: false;
+    readonly error: 'query_refused';
+    readonly category: string;
+    readonly code: number;
+    readonly span?: {
+        readonly start: number;
+        readonly end: number;
+        readonly excerpt: string;
+    };
+    readonly hint?: string;
+}
+export type GeoGqlQueryResponse = GeoGqlQuerySuccess | GeoGqlQueryRefusal;
+export interface GeoGeoqlQueryInput {
+    /** One space ID or 1..32 space IDs to query as a unified graph. */
+    readonly spaceId?: string;
+    readonly spaceIds?: readonly string[];
+    /** Parameterized GeoQL document (DR-186) returning nested pages in one round trip. */
+    readonly doc: string;
+    readonly params?: Readonly<Record<string, GeoGqlParamScalar>>;
+    readonly limit?: number;
+    readonly cursor?: string;
+}
+export interface GeoGeoqlPage {
+    readonly columns: readonly string[];
+    readonly rows: readonly (readonly GeoJsonValue[])[];
+    readonly rowCount: number;
+    readonly hasMore: boolean;
+    readonly nextCursor: string | null;
+}
+export interface GeoGeoqlQuerySuccess {
+    readonly ok?: true;
+    readonly spaceIds: readonly string[];
+    readonly pages: readonly GeoGeoqlPage[];
+}
+export type GeoGeoqlQueryResponse = GeoGeoqlQuerySuccess | GeoGqlQueryRefusal;
+export interface GeoRowsQueryInput {
+    readonly typeId: string;
+    readonly properties?: readonly string[];
+    readonly limit?: number;
+    readonly cursor?: string;
+    /** Force POST transport (automatically used when `cursor` is set or `properties.length > 8`). */
+    readonly preferPost?: boolean;
+}
+export interface GeoRow {
+    readonly id: string;
+    readonly name: string | null;
+    readonly values?: Readonly<Record<string, GeoJsonValue>>;
+}
+export interface GeoRowsPage {
+    readonly spaceId: string;
+    readonly typeId: string;
+    readonly rows: readonly GeoRow[];
+    readonly hasMore: boolean;
+    readonly nextCursor: string | null;
+}
+export interface GeoEntityStatement {
+    readonly statementId?: string | null;
+    readonly spaceId?: string | null;
+    readonly propertyId: string;
+    readonly propertyName?: string | null;
+    readonly valueType?: string | null;
+    readonly value: GeoJsonValue;
+    readonly targetName?: string | null;
+    readonly propertyCount?: number | null;
+}
+export interface GeoEntityBacklink {
+    readonly statementId?: string | null;
+    readonly spaceId?: string | null;
+    readonly subjectId: string;
+    readonly propertyId: string;
+    readonly propertyName?: string | null;
+    readonly targetName?: string | null;
+}
+export interface GeoEntityCard {
+    readonly spaceId: string;
+    readonly id: string;
+    readonly name: string | null;
+    readonly description: string | null;
+    readonly statements: readonly GeoEntityStatement[];
+    readonly backlinks: readonly GeoEntityBacklink[];
+}
+export interface GeoEntitiesBatchResponse {
+    readonly spaceId: string;
+    readonly entities: readonly GeoEntityCard[];
+}
+export interface GeoSearchInput {
+    readonly query: string;
+    readonly spaceId?: string;
+    readonly limit?: number;
+}
+export interface GeoSearchHit {
+    readonly id: string;
+    readonly spaceId: string | null;
+    readonly spaceName?: string;
+    readonly score: number;
+    readonly snippet: string | null;
+}
+export interface GeoSearchResponse {
+    readonly query: string;
+    readonly spaceId: string | null;
+    readonly results: readonly GeoSearchHit[];
+}
+export type GeoEditValueType = 'text' | 'number' | 'boolean' | 'date' | 'time' | 'datetime' | 'point' | 'url';
+export interface GeoEditQualifierSpec {
+    readonly property: string;
+    readonly value: string | number | boolean;
+    readonly valueType: GeoEditValueType;
+}
+export type GeoEditStatementSpec = {
+    readonly property: string;
+    readonly value: string | number | boolean;
+    readonly valueType: GeoEditValueType;
+    readonly qualifiers?: readonly GeoEditQualifierSpec[];
+} | {
+    readonly property: string;
+    readonly target: string;
+    readonly qualifiers?: readonly GeoEditQualifierSpec[];
+} | {
+    readonly property: string;
+    readonly remove: true;
+    readonly target?: string;
+};
+export interface GeoEditEntitySpec {
+    readonly types?: readonly string[];
+    readonly name?: string;
+    readonly description?: string;
+    readonly statements?: readonly GeoEditStatementSpec[];
+}
+export interface GeoGraphEditV1 {
+    readonly format: 'geo-graph-edit/v1';
+    readonly entities: Readonly<Record<string, GeoEditEntitySpec>>;
+    readonly when?: {
+        readonly expectedHead: number;
+    };
+}
+export interface GeoBranchEditResult {
+    readonly headSeq?: number;
+    readonly statementCount?: number;
+    readonly [key: string]: unknown;
+}
+export interface GeoBranchSaveResult {
+    readonly versionSeq?: number;
+    readonly versionId?: string;
+    readonly [key: string]: unknown;
+}
+export interface GeoDiffResult {
+    readonly changes?: readonly Record<string, unknown>[];
+    readonly hasMore?: boolean;
+    readonly nextCursor?: string | null;
+    readonly [key: string]: unknown;
+}
+export interface GeoChangeRequestComment {
+    readonly id?: string;
+    readonly author?: string;
+    readonly body: string;
+    readonly createdAt?: number;
+    readonly [key: string]: unknown;
+}
+export interface GeoAuthSession {
+    readonly subject?: string;
+    readonly authenticated?: boolean;
+    readonly [key: string]: unknown;
+}
+export interface GeoBranch {
+    readonly id: string;
+    readonly spaceId?: string;
+    readonly name: string;
+    readonly visibility?: 'personal' | 'shared';
+    readonly baseVersionSeq?: number;
+    readonly headVersionSeq?: number;
+    readonly status?: string;
+}
+export interface GeoChangeRequest {
+    readonly id: string;
+    readonly spaceId?: string;
+    readonly branchId?: string;
+    readonly title: string;
+    readonly description?: string;
+    readonly status: string;
+    readonly sourceVersionSeq?: number;
+    readonly genesisUrl?: string;
+    readonly tablesUrl?: string;
+    readonly decisionNote?: string | null;
+}
+export interface GeoVersionItem {
+    readonly seq: number;
+    readonly versionId?: string;
+    readonly label?: string | null;
+    readonly createdAt?: number;
+    readonly author?: string | null;
+    readonly changeRequestId?: string | null;
+}
+export interface GeoObjectUploadGrant {
+    readonly objectId: string;
+    readonly grant: string;
+    readonly expiresAt: number;
+}
+export interface GeoObjectFinalizeResult {
+    readonly objectId: string;
+    readonly state: string;
+    readonly class: string;
+}
+export interface GeoAgentDeviceStart {
+    readonly deviceCode: string;
+    readonly userCode: string;
+    readonly verificationUri: string;
+    readonly verificationUriComplete: string;
+    readonly expiresIn: number;
+    readonly interval: number;
+}
+export interface GeoAgentDeviceExchange {
+    readonly id: string;
+    readonly token: string;
+    readonly label: string;
+    readonly actions: readonly string[];
+    readonly resources: readonly string[];
+}
+//# sourceMappingURL=types.d.ts.map

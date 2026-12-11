@@ -1,0 +1,54 @@
+{
+  "name": "@geoprotocol/geo-sdk",
+  "version": "2.0.0",
+  "description": "Unified Relay-first TypeScript SDK for reading, querying (ISO GQL), branching, and contributing to public and private Geo knowledge spaces.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./src/index.ts"
+    },
+    "./identity": {
+      "types": "./dist/identity.d.ts",
+      "import": "./dist/identity.js",
+      "default": "./src/identity.ts"
+    },
+    "./edit": {
+      "types": "./dist/edit-builder.d.ts",
+      "import": "./dist/edit-builder.js",
+      "default": "./src/edit-builder.ts"
+    },
+    "./gql": {
+      "types": "./dist/gql-builder.d.ts",
+      "import": "./dist/gql-builder.js",
+      "default": "./src/gql-builder.ts"
+    },
+    "./geoql": {
+      "types": "./dist/geoql-builder.d.ts",
+      "import": "./dist/geoql-builder.js",
+      "default": "./src/geoql-builder.ts"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "bun test"
+  },
+  "keywords": [
+    "geo",
+    "grc-20",
+    "knowledge-graph",
+    "relay",
+    "gql",
+    "mcp"
+  ],
+  "license": "MIT"
+}

@@ -1,0 +1,652 @@
+/**
+ * Unified Relay-first client for Geo public and private knowledge spaces.
+ *
+ * Defaults to `https://relay.geobrowser.io` and allows developers to point to any Relay
+ * instance (staging, localhost, self-hosted community Relay, or a same-origin browser proxy).
+ */
+import { DEFAULT_RELAY_URL, normalizeHexId, randomUuidHex } from './identity';
+const DEFAULT_TIMEOUT_MS = 10_000;
+export class GeoRelayError extends Error {
+    status;
+    code;
+    field;
+    retryAfterMs;
+    constructor(status, code, options = {}) {
+        super(options.message ?? (options.field ? `${code} (${options.field})` : code));
+        this.name = 'GeoRelayError';
+        this.status = status;
+        this.code = code;
+        this.field = options.field;
+        this.retryAfterMs = options.retryAfterMs;
+    }
+}
+export class GeoPaymentRequiredError extends GeoRelayError {
+    challenge;
+    constructor(challenge) {
+        super(402, challenge.error || 'payment_required', {
+            message: `Geo Relay payment required (x402 v${challenge.x402Version})`,
+        });
+        this.name = 'GeoPaymentRequiredError';
+        this.challenge = challenge;
+    }
+}
+export class GeoQueryRefusalError extends GeoRelayError {
+    category;
+    queryCode;
+    span;
+    hint;
+    constructor(refusal) {
+        super(422, refusal.error || 'query_refused', {
+            message: refusal.hint ?? `Geo query refused (${refusal.category}, code ${refusal.code})`,
+        });
+        this.name = 'GeoQueryRefusalError';
+        this.category = refusal.category;
+        this.queryCode = refusal.code;
+        this.span = refusal.span;
+        this.hint = refusal.hint;
+    }
+}
+/** Type guard returning true when a `queryGql` or `queryGeoql` response is a structured refusal. */
+export function isGeoQueryRefusal(res) {
+    return res.ok === false;
+}
+function parseIntHeader(headers, name) {
+    const raw = headers.get(name);
+    if (!raw)
+        return undefined;
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : undefined;
+}
+function extractRateLimitInfo(headers) {
+    const limit = parseIntHeader(headers, 'x-ratelimit-limit');
+    const remaining = parseIntHeader(headers, 'x-ratelimit-remaining');
+    const resetAt = parseIntHeader(headers, 'x-ratelimit-reset');
+    const creditsRemaining = parseIntHeader(headers, 'x-geo-credits-remaining');
+    const paymentResponse = headers.get('payment-response') ?? undefined;
+    if (limit === undefined &&
+        remaining === undefined &&
+        resetAt === undefined &&
+        creditsRemaining === undefined &&
+        paymentResponse === undefined) {
+        return null;
+    }
+    return { limit, remaining, resetAt, creditsRemaining, paymentResponse };
+}
+function parseX402Challenge(parsed, rawHeader) {
+    const accepts = Array.isArray(parsed.accepts)
+        ? parsed.accepts
+        : [];
+    const freeAllotment = parsed.freeAllotment && typeof parsed.freeAllotment === 'object'
+        ? parsed.freeAllotment
+        : undefined;
+    return {
+        error: typeof parsed.error === 'string' ? parsed.error : 'payment_required',
+        x402Version: typeof parsed.x402Version === 'number' ? parsed.x402Version : 2,
+        accepts,
+        freeAllotment,
+        ...(rawHeader ? { rawHeader } : {}),
+    };
+}
+function normalizeRelayBase(raw) {
+    const trimmed = (raw?.trim() || DEFAULT_RELAY_URL).replace(/\/+$/, '');
+    if (trimmed.startsWith('/')) {
+        return { baseUrl: trimmed, isRelative: true };
+    }
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        throw new Error(`Unsupported Geo Relay URL protocol: ${parsed.protocol}`);
+    }
+    return {
+        baseUrl: `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`,
+        isRelative: false,
+        host: parsed.host,
+    };
+}
+async function resolveAuthToken(override, provider) {
+    if (override !== undefined)
+        return override?.trim() || null;
+    if (typeof provider === 'function') {
+        const val = await provider();
+        return val?.trim() || null;
+    }
+    return provider?.trim() || null;
+}
+function parseRetryAfterMs(header) {
+    if (!header)
+        return undefined;
+    const seconds = Number(header);
+    if (Number.isFinite(seconds) && seconds >= 0)
+        return Math.round(seconds * 1000);
+    const dateMs = Date.parse(header);
+    if (Number.isFinite(dateMs))
+        return Math.max(0, dateMs - Date.now());
+    return undefined;
+}
+async function sha256Hex(bytes) {
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    const digest = await crypto.subtle.digest('SHA-256', copy.buffer);
+    const view = new Uint8Array(digest);
+    let out = '';
+    for (let i = 0; i < view.length; i++) {
+        out += view[i].toString(16).padStart(2, '0');
+    }
+    return out;
+}
+/**
+ * Creates a Geo client bound to a Relay server (defaults to `https://relay.geobrowser.io`).
+ */
+export function createGeoClient(config = {}) {
+    const pub = normalizeRelayBase(config.relayUrl);
+    const transport = config.apiOrigin ? normalizeRelayBase(config.apiOrigin) : pub;
+    const fetcher = config.fetch ?? fetch;
+    const defaultTimeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const defaultHeaders = config.headers ?? {};
+    const hostOverride = config.hostHeader ?? (!pub.isRelative && transport.baseUrl !== pub.baseUrl ? pub.host : undefined);
+    async function executeFetch(path, init) {
+        const qs = new URLSearchParams();
+        if (init.query) {
+            for (const [k, v] of Object.entries(init.query)) {
+                if (v === undefined || v === '')
+                    continue;
+                qs.set(k, String(v));
+            }
+        }
+        const queryStr = qs.toString();
+        const url = `${transport.baseUrl}${path}${queryStr ? `?${queryStr}` : ''}`;
+        const token = await resolveAuthToken(init.options?.bearer, config.auth);
+        const headers = {
+            ...(init.accept ? { Accept: init.accept } : {}),
+            ...defaultHeaders,
+            ...init.options?.headers,
+        };
+        if (hostOverride)
+            headers.Host = hostOverride;
+        if (token)
+            headers.Authorization = `Bearer ${token}`;
+        if (init.options?.paymentSignature) {
+            headers['PAYMENT-SIGNATURE'] = init.options.paymentSignature;
+        }
+        if (init.contentType) {
+            headers['Content-Type'] = init.contentType;
+        }
+        const timeoutMs = init.options?.timeoutMs ?? defaultTimeoutMs;
+        const controller = new AbortController();
+        const extSignal = init.options?.signal;
+        const onAbort = () => controller.abort(extSignal?.reason);
+        if (extSignal) {
+            if (extSignal.aborted)
+                controller.abort(extSignal.reason);
+            else
+                extSignal.addEventListener('abort', onAbort, { once: true });
+        }
+        let timedOut = false;
+        const timer = setTimeout(() => {
+            timedOut = true;
+            controller.abort(new Error(`Geo Relay request timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+        try {
+            const fetchInit = {
+                method: init.method,
+                headers,
+                body: init.body,
+                signal: controller.signal,
+                ...(init.options?.next ? { next: init.options.next } : {}),
+            };
+            let response;
+            try {
+                response = await fetcher(url, fetchInit);
+            }
+            catch (err) {
+                if (!timedOut && extSignal?.aborted)
+                    throw err;
+                throw new GeoRelayError(timedOut ? 504 : 502, timedOut ? 'timeout' : 'network_error', { message: timedOut ? `Geo Relay timed out for ${path}` : `Geo Relay unreachable for ${path}` });
+            }
+            if (config.onRateLimit) {
+                const rl = extractRateLimitInfo(response.headers);
+                if (rl)
+                    config.onRateLimit(rl);
+            }
+            return { response, url };
+        }
+        finally {
+            clearTimeout(timer);
+            extSignal?.removeEventListener('abort', onAbort);
+        }
+    }
+    async function requestJson(path, init = {}) {
+        const method = init.method ?? (init.body !== undefined ? 'POST' : 'GET');
+        const bodyText = init.body !== undefined ? JSON.stringify(init.body) : undefined;
+        const { response, url } = await executeFetch(path, {
+            method,
+            query: init.query,
+            body: bodyText,
+            contentType: bodyText !== undefined ? 'application/json' : undefined,
+            accept: 'application/json',
+            options: init.options,
+        });
+        const raw = await response.text();
+        let parsed = {};
+        if (raw.length > 0) {
+            try {
+                parsed = JSON.parse(raw);
+            }
+            catch {
+                if (!response.ok) {
+                    throw new GeoRelayError(response.status, 'upstream_error', {
+                        message: raw.slice(0, 200),
+                        retryAfterMs: parseRetryAfterMs(response.headers.get('retry-after')),
+                    });
+                }
+                throw new GeoRelayError(502, 'invalid_json', {
+                    message: 'Geo Relay returned malformed JSON',
+                });
+            }
+        }
+        if (response.status === 402) {
+            const challenge = parseX402Challenge(parsed, response.headers.get('payment-required'));
+            if (!init.paymentRetry && config.onPaymentRequired) {
+                const sig = await config.onPaymentRequired(challenge, { url, path, method });
+                if (sig && sig.trim().length > 0) {
+                    return requestJson(path, {
+                        ...init,
+                        paymentRetry: true,
+                        options: { ...init.options, paymentSignature: sig.trim() },
+                    });
+                }
+            }
+            throw new GeoPaymentRequiredError(challenge);
+        }
+        if (!response.ok) {
+            const code = typeof parsed.error === 'string' ? parsed.error : `http_${response.status}`;
+            const field = typeof parsed.field === 'string' ? parsed.field : undefined;
+            const message = typeof parsed.message === 'string' ? parsed.message : undefined;
+            throw new GeoRelayError(response.status, code, {
+                field,
+                message,
+                retryAfterMs: parseRetryAfterMs(response.headers.get('retry-after')),
+            });
+        }
+        return parsed;
+    }
+    return {
+        relayUrl: pub.baseUrl,
+        apiOrigin: transport.baseUrl,
+        mcpUrl: `${pub.baseUrl}/v1/mcp`,
+        openApiUrl: `${pub.baseUrl}/v1/agent/openapi.json`,
+        spaces: {
+            listPublic(input, options) {
+                return requestJson('/v1/knowledge/spaces', {
+                    query: { scope: 'public', limit: input?.limit },
+                    options,
+                });
+            },
+            find(query, input, options) {
+                return requestJson('/v1/knowledge/spaces', {
+                    query: {
+                        scope: 'public',
+                        query,
+                        limit: input?.limit,
+                        includeSchema: input?.includeSchema ? '1' : undefined,
+                        schemaLimit: input?.schemaLimit,
+                    },
+                    options,
+                });
+            },
+            listWorkspaces(input, options) {
+                return requestJson('/v1/knowledge/spaces', {
+                    query: { after: input?.after },
+                    options,
+                });
+            },
+            access(spaceId, options) {
+                return requestJson(`/v1/knowledge/spaces/${normalizeHexId(spaceId, 'spaceId')}/access`, { options });
+            },
+            schema(spaceId, options) {
+                return requestJson(`/v1/knowledge/spaces/${normalizeHexId(spaceId, 'spaceId')}/schema`, { options });
+            },
+            versions(spaceId, input, options) {
+                return requestJson(`/v1/knowledge/spaces/${normalizeHexId(spaceId, 'spaceId')}/versions`, { query: { limit: input?.limit, before: input?.before }, options });
+            },
+            versionDiff(spaceId, versionSeq, input, options) {
+                return requestJson(`/v1/knowledge/spaces/${normalizeHexId(spaceId, 'spaceId')}/versions/${versionSeq}/diff`, { query: { entityId: input?.entityId ? normalizeHexId(input.entityId, 'entityId') : undefined }, options });
+            },
+            entityVersions(spaceId, entityId, input, options) {
+                return requestJson(`/v1/knowledge/spaces/${normalizeHexId(spaceId, 'spaceId')}/entities/${normalizeHexId(entityId, 'entityId')}/versions`, { query: { limit: input?.limit, before: input?.before }, options });
+            },
+        },
+        queryGql(input, options) {
+            const spaceIds = input.spaceIds?.length
+                ? input.spaceIds.map(id => normalizeHexId(id, 'spaceId'))
+                : input.spaceId
+                    ? [normalizeHexId(input.spaceId, 'spaceId')]
+                    : [];
+            if (spaceIds.length === 0) {
+                throw new Error('queryGql requires spaceId or non-empty spaceIds');
+            }
+            return requestJson('/v1/knowledge/query', {
+                method: 'POST',
+                body: {
+                    spaceIds,
+                    query: input.query,
+                    ...(input.params ? { params: input.params } : {}),
+                    ...(input.limit !== undefined ? { limit: input.limit } : {}),
+                    ...(input.cursor ? { cursor: input.cursor } : {}),
+                },
+                options,
+            });
+        },
+        queryGeoql(input, options) {
+            const spaceIds = input.spaceIds?.length
+                ? input.spaceIds.map(id => normalizeHexId(id, 'spaceId'))
+                : input.spaceId
+                    ? [normalizeHexId(input.spaceId, 'spaceId')]
+                    : [];
+            if (spaceIds.length === 0) {
+                throw new Error('queryGeoql requires spaceId or non-empty spaceIds');
+            }
+            return requestJson('/v1/knowledge/geoql', {
+                method: 'POST',
+                body: {
+                    spaceIds,
+                    doc: input.doc,
+                    ...(input.params ? { params: input.params } : {}),
+                    ...(input.limit !== undefined ? { limit: input.limit } : {}),
+                    ...(input.cursor ? { cursor: input.cursor } : {}),
+                },
+                options,
+            });
+        },
+        async *iterateGql(input, options) {
+            let cursor = input.cursor;
+            while (true) {
+                const res = await this.queryGql({ ...input, cursor }, options);
+                if (isGeoQueryRefusal(res))
+                    throw new GeoQueryRefusalError(res);
+                for (const row of res.rows)
+                    yield row;
+                if (!res.hasMore || !res.nextCursor)
+                    break;
+                cursor = res.nextCursor;
+            }
+        },
+        rows(spaceId, input, options) {
+            const sid = normalizeHexId(spaceId, 'spaceId');
+            const tid = normalizeHexId(input.typeId, 'typeId');
+            const props = input.properties?.map(p => normalizeHexId(p, 'propertyId'));
+            const usePost = Boolean(input.preferPost || input.cursor || (props && props.length > 8));
+            if (usePost) {
+                return requestJson(`/v1/knowledge/spaces/${sid}/rows`, {
+                    method: 'POST',
+                    body: {
+                        typeId: tid,
+                        ...(props?.length ? { select: props } : {}),
+                        ...(input.limit !== undefined ? { limit: input.limit } : {}),
+                        ...(input.cursor ? { cursor: input.cursor } : {}),
+                    },
+                    options,
+                });
+            }
+            return requestJson(`/v1/knowledge/spaces/${sid}/rows`, {
+                method: 'GET',
+                query: {
+                    type: tid,
+                    properties: props?.length ? props.join(',') : undefined,
+                    limit: input.limit,
+                },
+                options,
+            });
+        },
+        async *iterateRows(spaceId, input, options) {
+            let cursor = input.cursor;
+            while (true) {
+                const page = await this.rows(spaceId, { ...input, cursor }, options);
+                for (const row of page.rows)
+                    yield row;
+                if (!page.hasMore || !page.nextCursor)
+                    break;
+                cursor = page.nextCursor;
+            }
+        },
+        entity(spaceId, entityId, options) {
+            return requestJson(`/v1/knowledge/spaces/${normalizeHexId(spaceId, 'spaceId')}/entities/${normalizeHexId(entityId, 'entityId')}`, { options });
+        },
+        entities(spaceId, entityIds, options) {
+            return requestJson(`/v1/knowledge/spaces/${normalizeHexId(spaceId, 'spaceId')}/entities/batch`, {
+                method: 'POST',
+                body: { entityIds: entityIds.map(id => normalizeHexId(id, 'entityId')) },
+                options,
+            });
+        },
+        search(input, options) {
+            return requestJson('/v1/knowledge/search', {
+                query: {
+                    query: input.query,
+                    space: input.spaceId ? normalizeHexId(input.spaceId, 'spaceId') : undefined,
+                    limit: input.limit,
+                },
+                options,
+            });
+        },
+        branches: {
+            list(spaceId, input, options) {
+                return requestJson(`/v1/knowledge/spaces/${normalizeHexId(spaceId, 'spaceId')}/branches`, { query: { status: input?.status }, options });
+            },
+            create(spaceId, input, options) {
+                return requestJson(`/v1/knowledge/spaces/${normalizeHexId(spaceId, 'spaceId')}/branches`, {
+                    method: 'POST',
+                    body: {
+                        name: input.name,
+                        visibility: input.visibility ?? 'personal',
+                        key: input.key ? normalizeHexId(input.key, 'key') : randomUuidHex(),
+                        ...(input.baseVersionSeq !== undefined ? { baseVersionSeq: input.baseVersionSeq } : {}),
+                    },
+                    options,
+                });
+            },
+            get(branchId, options) {
+                return requestJson(`/v1/knowledge/branches/${normalizeHexId(branchId, 'branchId')}`, { options });
+            },
+            applyEdit(branchId, edit, input, options) {
+                return requestJson(`/v1/knowledge/branches/${normalizeHexId(branchId, 'branchId')}/edit`, {
+                    method: 'POST',
+                    body: {
+                        key: input?.key ? normalizeHexId(input.key, 'key') : randomUuidHex(),
+                        edit,
+                    },
+                    options,
+                });
+            },
+            save(branchId, input, options) {
+                return requestJson(`/v1/knowledge/branches/${normalizeHexId(branchId, 'branchId')}/save`, {
+                    method: 'POST',
+                    body: {
+                        expectedHead: input.expectedHead,
+                        label: input.label,
+                        key: input.key ? normalizeHexId(input.key, 'key') : randomUuidHex(),
+                    },
+                    options,
+                });
+            },
+            discard(branchId, input, options) {
+                return requestJson(`/v1/knowledge/branches/${normalizeHexId(branchId, 'branchId')}/discard`, {
+                    method: 'POST',
+                    body: {
+                        expectedHead: input.expectedHead,
+                        key: input.key ? normalizeHexId(input.key, 'key') : randomUuidHex(),
+                    },
+                    options,
+                });
+            },
+            diff(branchId, input, options) {
+                return requestJson(`/v1/knowledge/branches/${normalizeHexId(branchId, 'branchId')}/diff`, { query: { against: input?.against, cursor: input?.cursor, limit: input?.limit }, options });
+            },
+            rebase(branchId, input, options) {
+                return requestJson(`/v1/knowledge/branches/${normalizeHexId(branchId, 'branchId')}/rebase`, {
+                    method: 'POST',
+                    body: {
+                        policy: input?.policy ?? 'fail',
+                        key: input?.key ? normalizeHexId(input.key, 'key') : randomUuidHex(),
+                    },
+                    options,
+                });
+            },
+            merge(branchId, input, options) {
+                return requestJson(`/v1/knowledge/branches/${normalizeHexId(branchId, 'branchId')}/merge`, {
+                    method: 'POST',
+                    body: { key: input?.key ? normalizeHexId(input.key, 'key') : randomUuidHex() },
+                    options,
+                });
+            },
+            delete(branchId, options) {
+                return requestJson(`/v1/knowledge/branches/${normalizeHexId(branchId, 'branchId')}`, { method: 'DELETE', options });
+            },
+        },
+        changeRequests: {
+            open(branchId, input, options) {
+                return requestJson(`/v1/knowledge/branches/${normalizeHexId(branchId, 'branchId')}/change-requests`, { method: 'POST', body: input, options });
+            },
+            listForSpace(spaceId, input, options) {
+                return requestJson(`/v1/knowledge/spaces/${normalizeHexId(spaceId, 'spaceId')}/change-requests`, { query: { status: input?.status }, options });
+            },
+            inbox(input, options) {
+                return requestJson('/v1/knowledge/change-requests', {
+                    query: {
+                        role: input?.role,
+                        status: input?.status,
+                        spaceId: input?.spaceId ? normalizeHexId(input.spaceId, 'spaceId') : undefined,
+                        branchId: input?.branchId ? normalizeHexId(input.branchId, 'branchId') : undefined,
+                    },
+                    options,
+                });
+            },
+            get(crId, options) {
+                return requestJson(`/v1/knowledge/change-requests/${normalizeHexId(crId, 'crId')}`, { options });
+            },
+            diff(crId, input, options) {
+                return requestJson(`/v1/knowledge/change-requests/${normalizeHexId(crId, 'crId')}/diff`, { query: { against: input?.against, cursor: input?.cursor, limit: input?.limit }, options });
+            },
+            comments(crId, options) {
+                return requestJson(`/v1/knowledge/change-requests/${normalizeHexId(crId, 'crId')}/comments`, { options });
+            },
+            addComment(crId, body, options) {
+                return requestJson(`/v1/knowledge/change-requests/${normalizeHexId(crId, 'crId')}/comments`, { method: 'POST', body: { body }, options });
+            },
+            update(crId, input, options) {
+                return requestJson(`/v1/knowledge/change-requests/${normalizeHexId(crId, 'crId')}/update`, { method: 'POST', body: input, options });
+            },
+            approve(crId, input, options) {
+                return requestJson(`/v1/knowledge/change-requests/${normalizeHexId(crId, 'crId')}/approve`, { method: 'POST', body: input ?? {}, options });
+            },
+            requestChanges(crId, note, options) {
+                return requestJson(`/v1/knowledge/change-requests/${normalizeHexId(crId, 'crId')}/request-changes`, { method: 'POST', body: { note }, options });
+            },
+            reject(crId, note, options) {
+                return requestJson(`/v1/knowledge/change-requests/${normalizeHexId(crId, 'crId')}/reject`, { method: 'POST', body: { note }, options });
+            },
+            merge(crId, options) {
+                return requestJson(`/v1/knowledge/change-requests/${normalizeHexId(crId, 'crId')}/merge`, { method: 'POST', body: {}, options });
+            },
+            close(crId, options) {
+                return requestJson(`/v1/knowledge/change-requests/${normalizeHexId(crId, 'crId')}/close`, { method: 'POST', body: {}, options });
+            },
+        },
+        objects: {
+            async upload(workspaceId, bytes, input, options) {
+                const digest = await sha256Hex(bytes);
+                const grant = await requestJson('/v1/objects/upload', {
+                    method: 'POST',
+                    body: {
+                        resource: normalizeHexId(workspaceId, 'workspaceId'),
+                        size: bytes.byteLength,
+                        digest,
+                        class: input?.class ?? 'standard',
+                        ...(input?.key ? { key: normalizeHexId(input.key, 'key') } : {}),
+                    },
+                    options,
+                });
+                const putBody = new Uint8Array(bytes.byteLength);
+                putBody.set(bytes);
+                const { response: putRes } = await executeFetch('/v1/objects/bytes', {
+                    method: 'POST',
+                    query: { object: grant.objectId, grant: grant.grant },
+                    body: putBody,
+                    contentType: 'application/octet-stream',
+                    options,
+                });
+                if (!putRes.ok) {
+                    throw new GeoRelayError(putRes.status, 'object_upload_failed');
+                }
+                return requestJson('/v1/objects/finalize', {
+                    method: 'POST',
+                    body: { objectId: grant.objectId },
+                    options,
+                });
+            },
+            downloadGrant(objectId, options) {
+                return requestJson('/v1/objects/download', {
+                    method: 'POST',
+                    body: { objectId: normalizeHexId(objectId, 'objectId') },
+                    options,
+                });
+            },
+            async downloadBytes(objectId, grant, options) {
+                const { response: res } = await executeFetch('/v1/objects/bytes', {
+                    method: 'GET',
+                    query: { object: normalizeHexId(objectId, 'objectId'), grant },
+                    options,
+                });
+                if (!res.ok)
+                    throw new GeoRelayError(res.status, 'object_download_failed');
+                return new Uint8Array(await res.arrayBuffer());
+            },
+        },
+        auth: {
+            session(options) {
+                return requestJson('/v1/auth/session', { options });
+            },
+            startAgentDevice(input, options) {
+                return requestJson('/v1/auth/agents/device/start', {
+                    method: 'POST',
+                    body: {
+                        label: input.label,
+                        appId: input.appId ?? 'geo.genesis',
+                        ...(input.clientOrigin ? { clientOrigin: input.clientOrigin } : {}),
+                    },
+                    options,
+                });
+            },
+            exchangeAgentDevice(deviceCode, options) {
+                return requestJson('/v1/auth/agents/device/exchange', {
+                    method: 'POST',
+                    body: { deviceCode },
+                    options,
+                });
+            },
+        },
+        billing: {
+            topUpX402(paymentSignature, options) {
+                return requestJson('/v1/billing/x402/topup', {
+                    method: 'POST',
+                    body: {},
+                    paymentRetry: true,
+                    options: { ...options, paymentSignature },
+                });
+            },
+        },
+        async mcp(method, params, options) {
+            const payload = await requestJson('/v1/mcp', {
+                method: 'POST',
+                body: { jsonrpc: '2.0', id: 1, method, ...(params ? { params } : {}) },
+                options,
+            });
+            if (payload.error) {
+                throw new GeoRelayError(400, `mcp_${payload.error.code}`, {
+                    message: payload.error.message,
+                });
+            }
+            return payload.result;
+        },
+    };
+}
+//# sourceMappingURL=client.js.map
