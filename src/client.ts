@@ -412,7 +412,7 @@ export interface GeoClient {
 export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
   const pub = normalizeRelayBase(config.relayUrl);
   const transport = config.apiOrigin ? normalizeRelayBase(config.apiOrigin) : pub;
-  const fetcher: GeoFetchLike = config.fetch ?? fetch;
+  const fetcher: GeoFetchLike = config.fetch ?? ((...args) => globalThis.fetch(...args));
   const defaultTimeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const defaultHeaders = config.headers ?? {};
   const hostOverride =

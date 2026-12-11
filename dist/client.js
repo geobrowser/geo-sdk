@@ -139,7 +139,7 @@ async function sha256Hex(bytes) {
 export function createGeoClient(config = {}) {
     const pub = normalizeRelayBase(config.relayUrl);
     const transport = config.apiOrigin ? normalizeRelayBase(config.apiOrigin) : pub;
-    const fetcher = config.fetch ?? fetch;
+    const fetcher = config.fetch ?? ((...args) => globalThis.fetch(...args));
     const defaultTimeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const defaultHeaders = config.headers ?? {};
     const hostOverride = config.hostHeader ?? (!pub.isRelative && transport.baseUrl !== pub.baseUrl ? pub.host : undefined);
