@@ -134,6 +134,63 @@ export interface GeoSetAgentCapResponse {
   readonly removed: boolean;
 }
 
+export interface GeoBillingUsageDay {
+  readonly date: string;
+  readonly units: number;
+  readonly requests: number;
+}
+
+export interface GeoBillingUsage {
+  readonly totalUnits: number;
+  readonly totalRequests: number;
+  readonly unitsPerUsd: number;
+  readonly byCategory: {
+    readonly gql: number;
+    readonly geoql: number;
+    readonly search: number;
+    readonly rowsEntity: number;
+    readonly schemaList: number;
+    readonly batch: number;
+    readonly subscribe: number;
+    readonly media: number;
+    readonly mcp: number;
+  };
+  readonly daily: readonly GeoBillingUsageDay[];
+}
+
+export interface GeoMediaUploadInput {
+  readonly contentType: string;
+  readonly dedup?: boolean;
+}
+
+export interface GeoMediaUploadResult {
+  readonly blake3: string;
+  readonly ref: string;
+  readonly url: string;
+  readonly contentType: string;
+  readonly size: number;
+  readonly costUnits: number;
+  readonly deduplicated: boolean;
+}
+
+export interface GeoMediaPresignInput {
+  readonly blake3: string;
+  readonly size: number;
+  readonly contentType: string;
+}
+
+export interface GeoMediaPresignResult {
+  readonly uploadUrl: string;
+  readonly method: 'PUT';
+  readonly headers: Readonly<Record<string, string>>;
+  readonly blake3: string;
+  readonly ref: string;
+  readonly url: string;
+  readonly size: number;
+  readonly expiresAt: number;
+  readonly costUnits: number;
+}
+
 export interface GeoClientOptions {
   /**
    * Relay base URL. Defaults to `https://relay.geobrowser.io`.

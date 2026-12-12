@@ -4,7 +4,7 @@
  * Defaults to `https://relay.geobrowser.io` and allows developers to point to any Relay
  * instance (staging, localhost, self-hosted community Relay, or a same-origin browser proxy).
  */
-import type { GeoAgentCapsResponse, GeoAgentDeviceExchange, GeoAgentDeviceStart, GeoAuthSession, GeoBillingBalance, GeoBillingReceiptsResponse, GeoBranch, GeoBranchEditResult, GeoBranchSaveResult, GeoChangeRequest, GeoChangeRequestComment, GeoClientOptions, GeoDiffResult, GeoEntitiesBatchResponse, GeoEntitiesCrossSpaceBatchInput, GeoEntitiesCrossSpaceBatchResponse, GeoEntityCard, GeoGeoqlQueryInput, GeoGeoqlQueryResponse, GeoGqlQueryInput, GeoGqlQueryRefusal, GeoGqlQueryResponse, GeoGqlQuerySuccess, GeoGraphEditV1, GeoObjectFinalizeResult, GeoObjectUploadGrant, GeoPublicSpacesResponse, GeoRequestOptions, GeoRow, GeoRowsPage, GeoRowsQueryInput, GeoSearchInput, GeoSearchResponse, GeoSetAgentCapInput, GeoSetAgentCapResponse, GeoSpaceAccess, GeoSpaceSchema, GeoSubscribeEvent, GeoSubscribeInput, GeoVersionItem, GeoWorkspacesResponse, GeoX402Challenge, GeoX402TopUpResult } from './types';
+import type { GeoAgentCapsResponse, GeoAgentDeviceExchange, GeoAgentDeviceStart, GeoAuthSession, GeoBillingBalance, GeoBillingReceiptsResponse, GeoBillingUsage, GeoBranch, GeoBranchEditResult, GeoBranchSaveResult, GeoChangeRequest, GeoChangeRequestComment, GeoClientOptions, GeoDiffResult, GeoEntitiesBatchResponse, GeoEntitiesCrossSpaceBatchInput, GeoEntitiesCrossSpaceBatchResponse, GeoEntityCard, GeoGeoqlQueryInput, GeoGeoqlQueryResponse, GeoGqlQueryInput, GeoGqlQueryRefusal, GeoGqlQueryResponse, GeoGqlQuerySuccess, GeoGraphEditV1, GeoMediaPresignInput, GeoMediaPresignResult, GeoMediaUploadInput, GeoMediaUploadResult, GeoObjectFinalizeResult, GeoObjectUploadGrant, GeoPublicSpacesResponse, GeoRequestOptions, GeoRow, GeoRowsPage, GeoRowsQueryInput, GeoSearchInput, GeoSearchResponse, GeoSetAgentCapInput, GeoSetAgentCapResponse, GeoSpaceAccess, GeoSpaceSchema, GeoSubscribeEvent, GeoSubscribeInput, GeoVersionItem, GeoWorkspacesResponse, GeoX402Challenge, GeoX402TopUpResult } from './types';
 export declare class GeoRelayError extends Error {
     readonly status: number;
     readonly code: string;
@@ -186,10 +186,17 @@ export interface GeoClient {
     };
     readonly billing: {
         getBalance(options?: GeoRequestOptions): Promise<GeoBillingBalance>;
+        getUsage(options?: GeoRequestOptions): Promise<GeoBillingUsage>;
         getReceipts(options?: GeoRequestOptions): Promise<GeoBillingReceiptsResponse>;
         getAgentCaps(options?: GeoRequestOptions): Promise<GeoAgentCapsResponse>;
         setAgentCap(tokenId: string, input: GeoSetAgentCapInput, options?: GeoRequestOptions): Promise<GeoSetAgentCapResponse>;
         topUpX402(paymentSignature: string, options?: GeoRequestOptions): Promise<GeoX402TopUpResult>;
+    };
+    readonly media: {
+        /** Metered content-addressed BLAKE3 upload to Cloudflare R2 (`POST /v1/media/upload`). */
+        upload(bytes: Uint8Array, input: GeoMediaUploadInput, options?: GeoRequestOptions): Promise<GeoMediaUploadResult>;
+        /** Metered SigV4 presigned R2 PUT URL for large files up to 100 MiB (`POST /v1/media/presign`). */
+        presign(input: GeoMediaPresignInput, options?: GeoRequestOptions): Promise<GeoMediaPresignResult>;
     };
     /** Low-level JSON-RPC 2.0 helper against `${relayUrl}/v1/mcp`. */
     mcp<T = unknown>(method: string, params?: Record<string, unknown>, options?: GeoRequestOptions): Promise<T>;

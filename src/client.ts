@@ -14,6 +14,7 @@ import type {
   GeoAuthTokenProvider,
   GeoBillingBalance,
   GeoBillingReceiptsResponse,
+  GeoBillingUsage,
   GeoBranch,
   GeoBranchEditResult,
   GeoBranchSaveResult,
@@ -33,6 +34,10 @@ import type {
   GeoGqlQueryResponse,
   GeoGqlQuerySuccess,
   GeoGraphEditV1,
+  GeoMediaPresignInput,
+  GeoMediaPresignResult,
+  GeoMediaUploadInput,
+  GeoMediaUploadResult,
   GeoObjectFinalizeResult,
   GeoObjectUploadGrant,
   GeoPublicSpacesResponse,
@@ -430,6 +435,7 @@ export interface GeoClient {
 
   readonly billing: {
     getBalance(options?: GeoRequestOptions): Promise<GeoBillingBalance>;
+    getUsage(options?: GeoRequestOptions): Promise<GeoBillingUsage>;
     getReceipts(options?: GeoRequestOptions): Promise<GeoBillingReceiptsResponse>;
     getAgentCaps(options?: GeoRequestOptions): Promise<GeoAgentCapsResponse>;
     setAgentCap(
@@ -441,6 +447,20 @@ export interface GeoClient {
       paymentSignature: string,
       options?: GeoRequestOptions
     ): Promise<GeoX402TopUpResult>;
+  };
+
+  readonly media: {
+    /** Metered content-addressed BLAKE3 upload to Cloudflare R2 (`POST /v1/media/upload`). */
+    upload(
+      bytes: Uint8Array,
+      input: GeoMediaUploadInput,
+      options?: GeoRequestOptions
+    ): Promise<GeoMediaUploadResult>;
+    /** Metered SigV4 presigned R2 PUT URL for large files up to 100 MiB (`POST /v1/media/presign`). */
+    presign(
+      input: GeoMediaPresignInput,
+      options?: GeoRequestOptions
+    ): Promise<GeoMediaPresignResult>;
   };
 
   /** Low-level JSON-RPC 2.0 helper against `${relayUrl}/v1/mcp`. */
@@ -1177,6 +1197,9 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
       getBalance(options) {
         return requestJson<GeoBillingBalance>('/v1/billing/balance', { options });
       },
+      getUsage(options) {
+        return requestJson<GeoBillingUsage>('/v1/billing/usage', { options });
+      },
       getReceipts(options) {
         return requestJson<GeoBillingReceiptsResponse>('/v1/billing/receipts', { options });
       },
@@ -1203,6 +1226,52 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
           body: {},
           paymentRetry: true,
           options: { ...options, paymentSignature },
+        });
+      },
+    },
+
+    media: {
+      async upload(bytes, input, options) {
+        const body = new Uint8Array(bytes.byteLength);
+        body.set(bytes);
+        const query = input.dedup ? { dedup: true } : undefined;
+        const { response, url } = await executeFetch('/v1/media/upload', {
+          method: 'POST',
+          query,
+          body,
+          contentType: input.contentType,
+          accept: 'application/json',
+          options,
+        });
+        if (response.status === 402 && config.onPaymentRequired && !options?.paymentSignature) {
+          const text = await response.text().catch(() => '');
+          let challenge: GeoX402Challenge;
+          try {
+            challenge = JSON.parse(text) as GeoX402Challenge;
+          } catch {
+            challenge = { error: 'payment_required', x402Version: 2, accepts: [] };
+          }
+          const sig = await config.onPaymentRequired(challenge, {
+            url,
+            path: '/v1/media/upload',
+            method: 'POST',
+          });
+          if (sig) {
+            return this.upload(bytes, input, { ...options, paymentSignature: sig });
+          }
+          throw new GeoPaymentRequiredError(challenge);
+        }
+        const text = await response.text().catch(() => '');
+        if (!response.ok) {
+          throw new GeoRelayError(response.status, 'media_upload_failed', { message: text });
+        }
+        return JSON.parse(text) as GeoMediaUploadResult;
+      },
+      presign(input, options) {
+        return requestJson<GeoMediaPresignResult>('/v1/media/presign', {
+          method: 'POST',
+          body: input,
+          options,
         });
       },
     },

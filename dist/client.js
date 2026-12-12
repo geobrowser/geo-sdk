@@ -761,6 +761,9 @@ export function createGeoClient(config = {}) {
             getBalance(options) {
                 return requestJson('/v1/billing/balance', { options });
             },
+            getUsage(options) {
+                return requestJson('/v1/billing/usage', { options });
+            },
             getReceipts(options) {
                 return requestJson('/v1/billing/receipts', { options });
             },
@@ -784,6 +787,52 @@ export function createGeoClient(config = {}) {
                     body: {},
                     paymentRetry: true,
                     options: { ...options, paymentSignature },
+                });
+            },
+        },
+        media: {
+            async upload(bytes, input, options) {
+                const body = new Uint8Array(bytes.byteLength);
+                body.set(bytes);
+                const query = input.dedup ? { dedup: true } : undefined;
+                const { response, url } = await executeFetch('/v1/media/upload', {
+                    method: 'POST',
+                    query,
+                    body,
+                    contentType: input.contentType,
+                    accept: 'application/json',
+                    options,
+                });
+                if (response.status === 402 && config.onPaymentRequired && !options?.paymentSignature) {
+                    const text = await response.text().catch(() => '');
+                    let challenge;
+                    try {
+                        challenge = JSON.parse(text);
+                    }
+                    catch {
+                        challenge = { error: 'payment_required', x402Version: 2, accepts: [] };
+                    }
+                    const sig = await config.onPaymentRequired(challenge, {
+                        url,
+                        path: '/v1/media/upload',
+                        method: 'POST',
+                    });
+                    if (sig) {
+                        return this.upload(bytes, input, { ...options, paymentSignature: sig });
+                    }
+                    throw new GeoPaymentRequiredError(challenge);
+                }
+                const text = await response.text().catch(() => '');
+                if (!response.ok) {
+                    throw new GeoRelayError(response.status, 'media_upload_failed', { message: text });
+                }
+                return JSON.parse(text);
+            },
+            presign(input, options) {
+                return requestJson('/v1/media/presign', {
+                    method: 'POST',
+                    body: input,
+                    options,
                 });
             },
         },

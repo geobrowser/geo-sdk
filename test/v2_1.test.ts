@@ -210,4 +210,120 @@ describe('@geoprotocol/geo-sdk v2.1.0 APIs', () => {
     );
     expect(refused).toBeNull();
   });
+
+  test('v2.2.0 billing.getUsage, media.upload (with 402 auto-retry), and media.presign', async () => {
+    let uploadAttempts = 0;
+    const seen: { method: string; url: string; contentType: string | null; payment: string | null }[] = [];
+    const client = createGeoClient({
+      relayUrl: 'https://relay.test',
+      auth: 'geo_agt_deadbeef',
+      onPaymentRequired: async () => 'signed_x402_proof_for_media',
+      fetch: (async (input, init) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        const headers = new Headers(init?.headers);
+        seen.push({
+          method,
+          url,
+          contentType: headers.get('content-type'),
+          payment: headers.get('payment-signature'),
+        });
+
+        if (url.endsWith('/v1/billing/usage')) {
+          return Response.json({
+            windowDays: 14,
+            totalUnits: 125,
+            totalRequests: 12,
+            byCategory: {
+              catalog: 5,
+              schema: 5,
+              rows: 10,
+              entity: 10,
+              search: 15,
+              gql: 50,
+              geoql: 0,
+              batch: 5,
+              subscribe: 5,
+              mcp: 10,
+              media: 10,
+              other: 0,
+            },
+            daily: [{ day: '2026-12-11', units: 125, requests: 12 }],
+          });
+        }
+        if (url.endsWith('/v1/media/upload')) {
+          uploadAttempts += 1;
+          if (!headers.get('payment-signature')) {
+            return Response.json(
+              {
+                error: 'allotment_exceeded',
+                x402Version: 2,
+                accepts: [
+                  {
+                    scheme: 'exact',
+                    network: 'eip155:8453',
+                    maxAmountRequired: '20000000',
+                    asset: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+                    payTo: '0x3Ed6F949129f60F921b4b41C6665D40AF6302526',
+                    resource: '/v1/media/upload',
+                  },
+                ],
+              },
+              { status: 402 }
+            );
+          }
+          return Response.json({
+            blake3: 'a'.repeat(64),
+            ref: `blake3:${'a'.repeat(64)}`,
+            url: `https://f.geobrowser.io/${'a'.repeat(64)}`,
+            contentType: 'image/png',
+            size: 16,
+            costUnits: 10,
+          });
+        }
+        if (url.endsWith('/v1/media/presign')) {
+          return Response.json({
+            blake3: 'b'.repeat(64),
+            ref: `blake3:${'b'.repeat(64)}`,
+            url: `https://f.geobrowser.io/${'b'.repeat(64)}`,
+            uploadUrl: 'https://r2.example/geo-media/bbb?X-Amz-Signature=deadbeef',
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'image/webp',
+              'Cache-Control': 'public, max-age=31536000, immutable',
+            },
+            expiresAt: 1765490300,
+            size: 2097152,
+            costUnits: 20,
+          });
+        }
+        return new Response('not found', { status: 404 });
+      }) as typeof fetch,
+    });
+
+    const usage = await client.billing.getUsage();
+    expect(usage.windowDays).toBe(14);
+    expect(usage.totalUnits).toBe(125);
+    expect(usage.byCategory.media).toBe(10);
+    expect(usage.daily[0]?.day).toBe('2026-12-11');
+
+    const uploaded = await client.media.upload(
+      new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      { contentType: 'image/png' }
+    );
+    expect(uploadAttempts).toBe(2);
+    expect(uploaded.ref).toBe(`blake3:${'a'.repeat(64)}`);
+    expect(uploaded.costUnits).toBe(10);
+    expect(seen[1]?.contentType).toBe('image/png');
+    expect(seen[2]?.payment).toBe('signed_x402_proof_for_media');
+
+    const presigned = await client.media.presign({
+      blake3: 'b'.repeat(64),
+      size: 2097152,
+      contentType: 'image/webp',
+    });
+    expect(presigned.method).toBe('PUT');
+    expect(presigned.costUnits).toBe(20);
+    expect(presigned.uploadUrl).toContain('X-Amz-Signature=');
+  });
 });
