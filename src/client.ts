@@ -10,6 +10,9 @@ import type {
   GeoAgentCapsResponse,
   GeoAgentDeviceExchange,
   GeoAgentDeviceStart,
+  GeoApiKeyCreated,
+  GeoApiKeyCreateInput,
+  GeoApiKeySummary,
   GeoAuthSession,
   GeoAuthTokenProvider,
   GeoBillingBalance,
@@ -51,10 +54,16 @@ import type {
   GeoSetAgentCapInput,
   GeoSetAgentCapResponse,
   GeoSpaceAccess,
+  GeoSpaceEditSubmitInput,
+  GeoSpaceEditSubmitResult,
   GeoSpaceSchema,
   GeoSubscribeEvent,
   GeoSubscribeInput,
   GeoVersionItem,
+  GeoWebhookCreated,
+  GeoWebhookCreateInput,
+  GeoWebhookSummary,
+  GeoWebhookTestResult,
   GeoWorkspacesResponse,
   GeoX402Challenge,
   GeoX402TopUpResult,
@@ -463,6 +472,31 @@ export interface GeoClient {
     ): Promise<GeoMediaPresignResult>;
   };
 
+  readonly apiKeys: {
+    /** Mints a 1-click scoped `geo_agt_...` API key (`POST /v1/auth/agents/tokens`). */
+    create(input: GeoApiKeyCreateInput, options?: GeoRequestOptions): Promise<GeoApiKeyCreated>;
+    /** Lists scoped API keys / agent tokens (`GET /v1/auth/agents/tokens`). */
+    list(options?: GeoRequestOptions): Promise<{ tokens: readonly GeoApiKeySummary[] }>;
+    /** Revokes an API key immediately (`POST /v1/auth/agents/tokens/revoke`). */
+    revoke(id: string, options?: GeoRequestOptions): Promise<{ revoked: string }>;
+  };
+
+  readonly edits: {
+    /** 1-call idempotent write: forks, applies edit, saves, and merges or opens a CR. */
+    submit(
+      spaceId: string,
+      input: GeoSpaceEditSubmitInput,
+      options?: GeoRequestOptions
+    ): Promise<GeoSpaceEditSubmitResult>;
+  };
+
+  readonly webhooks: {
+    create(input: GeoWebhookCreateInput, options?: GeoRequestOptions): Promise<GeoWebhookCreated>;
+    list(options?: GeoRequestOptions): Promise<{ webhooks: readonly GeoWebhookSummary[] }>;
+    remove(id: string, options?: GeoRequestOptions): Promise<{ deleted: boolean; id: string }>;
+    test(id: string, options?: GeoRequestOptions): Promise<GeoWebhookTestResult>;
+  };
+
   /** Low-level JSON-RPC 2.0 helper against `${relayUrl}/v1/mcp`. */
   mcp<T = unknown>(
     method: string,
@@ -517,6 +551,9 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
     }
     if (init.options?.ifNoneMatch) {
       headers['If-None-Match'] = init.options.ifNoneMatch;
+    }
+    if (init.options?.idempotencyKey) {
+      headers['Idempotency-Key'] = init.options.idempotencyKey;
     }
     if (init.contentType) {
       headers['Content-Type'] = init.contentType;
@@ -873,6 +910,10 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
       if (spaceIds.length === 0) {
         throw new Error('subscribe requires spaceId or non-empty spaceIds');
       }
+      const subHeaders: Record<string, string> = { ...options?.headers };
+      if (input.lastEventId !== undefined) {
+        subHeaders['Last-Event-ID'] = String(input.lastEventId);
+      }
       const { response } = await executeFetch('/v1/knowledge/subscribe', {
         method: 'POST',
         body: JSON.stringify({
@@ -882,10 +923,11 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
           ...(input.limit !== undefined ? { limit: input.limit } : {}),
           ...(input.pollIntervalMs !== undefined ? { pollIntervalMs: input.pollIntervalMs } : {}),
           ...(input.maxEvents !== undefined ? { maxEvents: input.maxEvents } : {}),
+          ...(input.lastEtag ? { lastEtag: input.lastEtag } : {}),
         }),
         contentType: 'application/json',
         accept: 'text/event-stream',
-        options: { ...options, timeoutMs: options?.timeoutMs ?? 60 * 60 * 1000 },
+        options: { ...options, headers: subHeaders, timeoutMs: options?.timeoutMs ?? 60 * 60 * 1000 },
       });
       if (!response.ok || !response.body) {
         throw new GeoRelayError(response.status, 'subscribe_failed');
@@ -893,7 +935,7 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buf = '';
-      let eventName: 'snapshot' | 'delta' | 'error' = 'snapshot';
+      let eventName: 'snapshot' | 'synced' | 'delta' | 'error' = 'snapshot';
       const dataLines: string[] = [];
       try {
         while (true) {
@@ -914,6 +956,7 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
                   seq: typeof parsed.seq === 'number' ? parsed.seq : undefined,
                   kind: parsed.kind === 'gql' || parsed.kind === 'geoql' ? parsed.kind : undefined,
                   etag: typeof parsed.etag === 'string' ? parsed.etag : undefined,
+                  unchanged: typeof parsed.unchanged === 'boolean' ? parsed.unchanged : undefined,
                   result: parsed.result as T | undefined,
                   error: typeof parsed.error === 'string' ? parsed.error : undefined,
                 };
@@ -923,7 +966,9 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
             }
             if (line.startsWith('event:')) {
               const ev = line.slice(6).trim();
-              if (ev === 'snapshot' || ev === 'delta' || ev === 'error') eventName = ev;
+              if (ev === 'snapshot' || ev === 'synced' || ev === 'delta' || ev === 'error') {
+                eventName = ev;
+              }
             } else if (line.startsWith('data:')) {
               dataLines.push(line.slice(5).trimStart());
             }
@@ -1276,6 +1321,75 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
       },
     },
 
+    apiKeys: {
+      create(input, options) {
+        return requestJson<GeoApiKeyCreated>('/v1/auth/agents/tokens', {
+          method: 'POST',
+          body: {
+            label: input.label,
+            ...(input.appId ? { appId: input.appId } : {}),
+            actions: input.actions,
+            resources: input.resources ?? ['00000000000000000000000000000000'],
+            ...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),
+          },
+          options,
+        });
+      },
+      list(options) {
+        return requestJson<{ tokens: readonly GeoApiKeySummary[] }>('/v1/auth/agents/tokens', {
+          method: 'GET',
+          options,
+        });
+      },
+      revoke(id, options) {
+        return requestJson<{ revoked: string }>('/v1/auth/agents/tokens/revoke', {
+          method: 'POST',
+          body: { id },
+          options,
+        });
+      },
+    },
+
+    edits: {
+      submit(spaceId, input, options) {
+        const sid = normalizeHexId(spaceId, 'spaceId');
+        const idempotencyKey = options?.idempotencyKey ?? randomUuidHex();
+        return requestJson<GeoSpaceEditSubmitResult>(`/v1/knowledge/spaces/${sid}/edits`, {
+          method: 'POST',
+          body: input,
+          options: { ...options, idempotencyKey },
+        });
+      },
+    },
+
+    webhooks: {
+      create(input, options) {
+        return requestJson<GeoWebhookCreated>('/v1/webhooks', {
+          method: 'POST',
+          body: input,
+          options,
+        });
+      },
+      list(options) {
+        return requestJson<{ webhooks: readonly GeoWebhookSummary[] }>('/v1/webhooks', {
+          method: 'GET',
+          options,
+        });
+      },
+      remove(id, options) {
+        return requestJson<{ deleted: boolean; id: string }>(
+          `/v1/webhooks/${encodeURIComponent(id)}`,
+          { method: 'DELETE', options }
+        );
+      },
+      test(id, options) {
+        return requestJson<GeoWebhookTestResult>(
+          `/v1/webhooks/${encodeURIComponent(id)}/test`,
+          { method: 'POST', body: {}, options }
+        );
+      },
+    },
+
     async mcp<T = unknown>(
       method: string,
       params?: Record<string, unknown>,
@@ -1297,4 +1411,49 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
       return payload.result as T;
     },
   };
+}
+
+/**
+ * Verifies Relay's `X-Geo-Webhook-Signature` header (`t=<unix_s>,v1=<hmac_sha256_hex>`) using
+ * WebCrypto HMAC-SHA256 in constant time with optional replay-window tolerance (default 300s).
+ */
+export async function verifyGeoWebhookSignature(
+  payload: string,
+  signatureHeader: string,
+  secret: string,
+  toleranceSeconds = 300
+): Promise<boolean> {
+  const parts = Object.fromEntries(
+    signatureHeader
+      .split(',')
+      .map(s => s.trim())
+      .filter(Boolean)
+      .map(part => {
+        const eq = part.indexOf('=');
+        return eq > 0 ? [part.slice(0, eq), part.slice(eq + 1)] : [part, ''];
+      })
+  );
+  const ts = parts.t;
+  const sigHex = parts.v1?.toLowerCase();
+  if (!ts || !sigHex || !/^[0-9a-f]{64}$/.test(sigHex)) return false;
+  const tsNum = Number(ts);
+  if (!Number.isFinite(tsNum)) return false;
+  if (toleranceSeconds > 0) {
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (Math.abs(nowSec - tsNum) > toleranceSeconds) return false;
+  }
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    'raw',
+    enc.encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(`${ts}.${payload}`)));
+  let expectedHex = '';
+  for (let i = 0; i < mac.length; i++) expectedHex += mac[i]!.toString(16).padStart(2, '0');
+  let diff = 0;
+  for (let i = 0; i < 64; i++) diff |= expectedHex.charCodeAt(i) ^ sigHex.charCodeAt(i);
+  return diff === 0;
 }

@@ -4,6 +4,7 @@ export {
   GeoQueryRefusalError,
   GeoRelayError,
   isGeoQueryRefusal,
+  verifyGeoWebhookSignature,
   type GeoClient,
 } from './client';
 export { createEdit, GeoEditBuilder, GeoEntityBuilder } from './edit-builder';

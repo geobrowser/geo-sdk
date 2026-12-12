@@ -1,4 +1,4 @@
-export { createGeoClient, GeoPaymentRequiredError, GeoQueryRefusalError, GeoRelayError, isGeoQueryRefusal, type GeoClient, } from './client';
+export { createGeoClient, GeoPaymentRequiredError, GeoQueryRefusalError, GeoRelayError, isGeoQueryRefusal, verifyGeoWebhookSignature, type GeoClient, } from './client';
 export { createEdit, GeoEditBuilder, GeoEntityBuilder } from './edit-builder';
 export { buildEntityCardGeoql, decodeEntityCardGeoqlPages, type BuildEntityCardGeoqlOptions, } from './geoql-builder';
 export { buildEntityGql, buildRowsGql, parseOrderSpec, parseWhereRules, type BuildRowsGqlInput, type BuiltRowsGql, type GeoGqlFilterOp, type GeoGqlOrderSpec, type GeoGqlWhereRule, } from './gql-builder';

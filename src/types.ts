@@ -231,6 +231,8 @@ export interface GeoRequestOptions {
   readonly paymentSignature?: string;
   /** Optional `If-None-Match` ETag for conditional GET revalidation (`304 Not Modified`). */
   readonly ifNoneMatch?: string;
+  /** Optional `Idempotency-Key` header for safe retry deduplication on write/media POSTs. */
+  readonly idempotencyKey?: string;
   readonly headers?: Readonly<Record<string, string>>;
   /** Next.js fetch cache hint when running in Next.js RSC/Route Handlers. */
   readonly next?: { readonly revalidate?: number | false; readonly tags?: string[] };
@@ -483,13 +485,18 @@ export interface GeoSubscribeInput {
   readonly limit?: number;
   readonly pollIntervalMs?: number;
   readonly maxEvents?: number;
+  /** Resume cursor sent as `Last-Event-ID` header on reconnect. */
+  readonly lastEventId?: string | number;
+  /** Previously observed ETag; Relay emits compact `synced` instead of resending snapshot. */
+  readonly lastEtag?: string;
 }
 
 export interface GeoSubscribeEvent<T = unknown> {
-  readonly event: 'snapshot' | 'delta' | 'error';
+  readonly event: 'snapshot' | 'synced' | 'delta' | 'error';
   readonly seq?: number;
   readonly kind?: 'gql' | 'geoql';
   readonly etag?: string;
+  readonly unchanged?: boolean;
   readonly result?: T;
   readonly error?: string;
 }
@@ -647,4 +654,77 @@ export interface GeoAgentDeviceExchange {
   readonly label: string;
   readonly actions: readonly string[];
   readonly resources: readonly string[];
+}
+
+export interface GeoApiKeyCreateInput {
+  readonly label: string;
+  readonly appId?: string;
+  readonly actions: readonly string[];
+  readonly resources?: readonly string[];
+  readonly expiresAt?: number | null;
+}
+
+export interface GeoApiKeySummary {
+  readonly id: string;
+  readonly agent: string;
+  readonly delegation: string;
+  readonly label: string;
+  readonly appId: string;
+  readonly actions: readonly string[];
+  readonly resources: readonly string[];
+  readonly createdAt: number;
+  readonly expiresAt: number | null;
+  readonly revoked: boolean;
+}
+
+export interface GeoApiKeyCreated extends Omit<GeoApiKeySummary, 'revoked'> {
+  readonly token: string;
+}
+
+export interface GeoSpaceEditSubmitInput {
+  readonly edit: Record<string, unknown>;
+  readonly title?: string;
+  readonly description?: string;
+  readonly branchName?: string;
+  readonly publish?: boolean;
+}
+
+export interface GeoSpaceEditSubmitResult {
+  readonly mode: 'merged' | 'change_request';
+  readonly spaceId: string;
+  readonly branchId: string;
+  readonly versionSeq: number;
+  readonly merged?: boolean;
+  readonly changeRequestId?: string;
+  readonly status?: string;
+}
+
+export type GeoWebhookEventName =
+  | 'space.updated'
+  | 'change_request.opened'
+  | 'change_request.merged'
+  | 'billing.low_credits';
+
+export interface GeoWebhookCreateInput {
+  readonly url: string;
+  readonly events: readonly GeoWebhookEventName[];
+  readonly spaceId?: string | null;
+}
+
+export interface GeoWebhookSummary {
+  readonly id: string;
+  readonly url: string;
+  readonly events: readonly GeoWebhookEventName[];
+  readonly spaceId: string | null;
+  readonly createdAt: number;
+}
+
+export interface GeoWebhookCreated extends GeoWebhookSummary {
+  readonly secret: string;
+}
+
+export interface GeoWebhookTestResult {
+  readonly delivered: boolean;
+  readonly status: number;
+  readonly webhookId: string;
 }

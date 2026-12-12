@@ -188,6 +188,9 @@ export function createGeoClient(config = {}) {
         if (init.options?.ifNoneMatch) {
             headers['If-None-Match'] = init.options.ifNoneMatch;
         }
+        if (init.options?.idempotencyKey) {
+            headers['Idempotency-Key'] = init.options.idempotencyKey;
+        }
         if (init.contentType) {
             headers['Content-Type'] = init.contentType;
         }
@@ -497,6 +500,10 @@ export function createGeoClient(config = {}) {
             if (spaceIds.length === 0) {
                 throw new Error('subscribe requires spaceId or non-empty spaceIds');
             }
+            const subHeaders = { ...options?.headers };
+            if (input.lastEventId !== undefined) {
+                subHeaders['Last-Event-ID'] = String(input.lastEventId);
+            }
             const { response } = await executeFetch('/v1/knowledge/subscribe', {
                 method: 'POST',
                 body: JSON.stringify({
@@ -506,10 +513,11 @@ export function createGeoClient(config = {}) {
                     ...(input.limit !== undefined ? { limit: input.limit } : {}),
                     ...(input.pollIntervalMs !== undefined ? { pollIntervalMs: input.pollIntervalMs } : {}),
                     ...(input.maxEvents !== undefined ? { maxEvents: input.maxEvents } : {}),
+                    ...(input.lastEtag ? { lastEtag: input.lastEtag } : {}),
                 }),
                 contentType: 'application/json',
                 accept: 'text/event-stream',
-                options: { ...options, timeoutMs: options?.timeoutMs ?? 60 * 60 * 1000 },
+                options: { ...options, headers: subHeaders, timeoutMs: options?.timeoutMs ?? 60 * 60 * 1000 },
             });
             if (!response.ok || !response.body) {
                 throw new GeoRelayError(response.status, 'subscribe_failed');
@@ -539,6 +547,7 @@ export function createGeoClient(config = {}) {
                                     seq: typeof parsed.seq === 'number' ? parsed.seq : undefined,
                                     kind: parsed.kind === 'gql' || parsed.kind === 'geoql' ? parsed.kind : undefined,
                                     etag: typeof parsed.etag === 'string' ? parsed.etag : undefined,
+                                    unchanged: typeof parsed.unchanged === 'boolean' ? parsed.unchanged : undefined,
                                     result: parsed.result,
                                     error: typeof parsed.error === 'string' ? parsed.error : undefined,
                                 };
@@ -548,8 +557,9 @@ export function createGeoClient(config = {}) {
                         }
                         if (line.startsWith('event:')) {
                             const ev = line.slice(6).trim();
-                            if (ev === 'snapshot' || ev === 'delta' || ev === 'error')
+                            if (ev === 'snapshot' || ev === 'synced' || ev === 'delta' || ev === 'error') {
                                 eventName = ev;
+                            }
                         }
                         else if (line.startsWith('data:')) {
                             dataLines.push(line.slice(5).trimStart());
@@ -836,6 +846,66 @@ export function createGeoClient(config = {}) {
                 });
             },
         },
+        apiKeys: {
+            create(input, options) {
+                return requestJson('/v1/auth/agents/tokens', {
+                    method: 'POST',
+                    body: {
+                        label: input.label,
+                        ...(input.appId ? { appId: input.appId } : {}),
+                        actions: input.actions,
+                        resources: input.resources ?? ['00000000000000000000000000000000'],
+                        ...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),
+                    },
+                    options,
+                });
+            },
+            list(options) {
+                return requestJson('/v1/auth/agents/tokens', {
+                    method: 'GET',
+                    options,
+                });
+            },
+            revoke(id, options) {
+                return requestJson('/v1/auth/agents/tokens/revoke', {
+                    method: 'POST',
+                    body: { id },
+                    options,
+                });
+            },
+        },
+        edits: {
+            submit(spaceId, input, options) {
+                const sid = normalizeHexId(spaceId, 'spaceId');
+                const idempotencyKey = options?.idempotencyKey ?? randomUuidHex();
+                return requestJson(`/v1/knowledge/spaces/${sid}/edits`, {
+                    method: 'POST',
+                    body: input,
+                    options: { ...options, idempotencyKey },
+                });
+            },
+        },
+        webhooks: {
+            create(input, options) {
+                return requestJson('/v1/webhooks', {
+                    method: 'POST',
+                    body: input,
+                    options,
+                });
+            },
+            list(options) {
+                return requestJson('/v1/webhooks', {
+                    method: 'GET',
+                    options,
+                });
+            },
+            remove(id, options) {
+                return requestJson(`/v1/webhooks/${encodeURIComponent(id)}`, { method: 'DELETE', options });
+            },
+            test(id, options) {
+                return requestJson(`/v1/webhooks/${encodeURIComponent(id)}/test`, { method: 'POST', body: {}, options });
+            },
+        },
         async mcp(method, params, options) {
             const payload = await requestJson('/v1/mcp', {
                 method: 'POST',
@@ -850,5 +920,41 @@ export function createGeoClient(config = {}) {
             return payload.result;
         },
     };
+}
+/**
+ * Verifies Relay's `X-Geo-Webhook-Signature` header (`t=<unix_s>,v1=<hmac_sha256_hex>`) using
+ * WebCrypto HMAC-SHA256 in constant time with optional replay-window tolerance (default 300s).
+ */
+export async function verifyGeoWebhookSignature(payload, signatureHeader, secret, toleranceSeconds = 300) {
+    const parts = Object.fromEntries(signatureHeader
+        .split(',')
+        .map(s => s.trim())
+        .filter(Boolean)
+        .map(part => {
+        const eq = part.indexOf('=');
+        return eq > 0 ? [part.slice(0, eq), part.slice(eq + 1)] : [part, ''];
+    }));
+    const ts = parts.t;
+    const sigHex = parts.v1?.toLowerCase();
+    if (!ts || !sigHex || !/^[0-9a-f]{64}$/.test(sigHex))
+        return false;
+    const tsNum = Number(ts);
+    if (!Number.isFinite(tsNum))
+        return false;
+    if (toleranceSeconds > 0) {
+        const nowSec = Math.floor(Date.now() / 1000);
+        if (Math.abs(nowSec - tsNum) > toleranceSeconds)
+            return false;
+    }
+    const enc = new TextEncoder();
+    const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(`${ts}.${payload}`)));
+    let expectedHex = '';
+    for (let i = 0; i < mac.length; i++)
+        expectedHex += mac[i].toString(16).padStart(2, '0');
+    let diff = 0;
+    for (let i = 0; i < 64; i++)
+        diff |= expectedHex.charCodeAt(i) ^ sigHex.charCodeAt(i);
+    return diff === 0;
 }
 //# sourceMappingURL=client.js.map

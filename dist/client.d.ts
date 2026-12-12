@@ -4,7 +4,7 @@
  * Defaults to `https://relay.geobrowser.io` and allows developers to point to any Relay
  * instance (staging, localhost, self-hosted community Relay, or a same-origin browser proxy).
  */
-import type { GeoAgentCapsResponse, GeoAgentDeviceExchange, GeoAgentDeviceStart, GeoAuthSession, GeoBillingBalance, GeoBillingReceiptsResponse, GeoBillingUsage, GeoBranch, GeoBranchEditResult, GeoBranchSaveResult, GeoChangeRequest, GeoChangeRequestComment, GeoClientOptions, GeoDiffResult, GeoEntitiesBatchResponse, GeoEntitiesCrossSpaceBatchInput, GeoEntitiesCrossSpaceBatchResponse, GeoEntityCard, GeoGeoqlQueryInput, GeoGeoqlQueryResponse, GeoGqlQueryInput, GeoGqlQueryRefusal, GeoGqlQueryResponse, GeoGqlQuerySuccess, GeoGraphEditV1, GeoMediaPresignInput, GeoMediaPresignResult, GeoMediaUploadInput, GeoMediaUploadResult, GeoObjectFinalizeResult, GeoObjectUploadGrant, GeoPublicSpacesResponse, GeoRequestOptions, GeoRow, GeoRowsPage, GeoRowsQueryInput, GeoSearchInput, GeoSearchResponse, GeoSetAgentCapInput, GeoSetAgentCapResponse, GeoSpaceAccess, GeoSpaceSchema, GeoSubscribeEvent, GeoSubscribeInput, GeoVersionItem, GeoWorkspacesResponse, GeoX402Challenge, GeoX402TopUpResult } from './types';
+import type { GeoAgentCapsResponse, GeoAgentDeviceExchange, GeoAgentDeviceStart, GeoApiKeyCreated, GeoApiKeyCreateInput, GeoApiKeySummary, GeoAuthSession, GeoBillingBalance, GeoBillingReceiptsResponse, GeoBillingUsage, GeoBranch, GeoBranchEditResult, GeoBranchSaveResult, GeoChangeRequest, GeoChangeRequestComment, GeoClientOptions, GeoDiffResult, GeoEntitiesBatchResponse, GeoEntitiesCrossSpaceBatchInput, GeoEntitiesCrossSpaceBatchResponse, GeoEntityCard, GeoGeoqlQueryInput, GeoGeoqlQueryResponse, GeoGqlQueryInput, GeoGqlQueryRefusal, GeoGqlQueryResponse, GeoGqlQuerySuccess, GeoGraphEditV1, GeoMediaPresignInput, GeoMediaPresignResult, GeoMediaUploadInput, GeoMediaUploadResult, GeoObjectFinalizeResult, GeoObjectUploadGrant, GeoPublicSpacesResponse, GeoRequestOptions, GeoRow, GeoRowsPage, GeoRowsQueryInput, GeoSearchInput, GeoSearchResponse, GeoSetAgentCapInput, GeoSetAgentCapResponse, GeoSpaceAccess, GeoSpaceEditSubmitInput, GeoSpaceEditSubmitResult, GeoSpaceSchema, GeoSubscribeEvent, GeoSubscribeInput, GeoVersionItem, GeoWebhookCreated, GeoWebhookCreateInput, GeoWebhookSummary, GeoWebhookTestResult, GeoWorkspacesResponse, GeoX402Challenge, GeoX402TopUpResult } from './types';
 export declare class GeoRelayError extends Error {
     readonly status: number;
     readonly code: string;
@@ -198,6 +198,33 @@ export interface GeoClient {
         /** Metered SigV4 presigned R2 PUT URL for large files up to 100 MiB (`POST /v1/media/presign`). */
         presign(input: GeoMediaPresignInput, options?: GeoRequestOptions): Promise<GeoMediaPresignResult>;
     };
+    readonly apiKeys: {
+        /** Mints a 1-click scoped `geo_agt_...` API key (`POST /v1/auth/agents/tokens`). */
+        create(input: GeoApiKeyCreateInput, options?: GeoRequestOptions): Promise<GeoApiKeyCreated>;
+        /** Lists scoped API keys / agent tokens (`GET /v1/auth/agents/tokens`). */
+        list(options?: GeoRequestOptions): Promise<{
+            tokens: readonly GeoApiKeySummary[];
+        }>;
+        /** Revokes an API key immediately (`POST /v1/auth/agents/tokens/revoke`). */
+        revoke(id: string, options?: GeoRequestOptions): Promise<{
+            revoked: string;
+        }>;
+    };
+    readonly edits: {
+        /** 1-call idempotent write: forks, applies edit, saves, and merges or opens a CR. */
+        submit(spaceId: string, input: GeoSpaceEditSubmitInput, options?: GeoRequestOptions): Promise<GeoSpaceEditSubmitResult>;
+    };
+    readonly webhooks: {
+        create(input: GeoWebhookCreateInput, options?: GeoRequestOptions): Promise<GeoWebhookCreated>;
+        list(options?: GeoRequestOptions): Promise<{
+            webhooks: readonly GeoWebhookSummary[];
+        }>;
+        remove(id: string, options?: GeoRequestOptions): Promise<{
+            deleted: boolean;
+            id: string;
+        }>;
+        test(id: string, options?: GeoRequestOptions): Promise<GeoWebhookTestResult>;
+    };
     /** Low-level JSON-RPC 2.0 helper against `${relayUrl}/v1/mcp`. */
     mcp<T = unknown>(method: string, params?: Record<string, unknown>, options?: GeoRequestOptions): Promise<T>;
 }
@@ -205,4 +232,9 @@ export interface GeoClient {
  * Creates a Geo client bound to a Relay server (defaults to `https://relay.geobrowser.io`).
  */
 export declare function createGeoClient(config?: GeoClientOptions): GeoClient;
+/**
+ * Verifies Relay's `X-Geo-Webhook-Signature` header (`t=<unix_s>,v1=<hmac_sha256_hex>`) using
+ * WebCrypto HMAC-SHA256 in constant time with optional replay-window tolerance (default 300s).
+ */
+export declare function verifyGeoWebhookSignature(payload: string, signatureHeader: string, secret: string, toleranceSeconds?: number): Promise<boolean>;
 //# sourceMappingURL=client.d.ts.map

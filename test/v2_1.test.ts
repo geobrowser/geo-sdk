@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { createGeoClient, createX402PaymentHandler } from '../src/index';
+import { createGeoClient, createX402PaymentHandler, verifyGeoWebhookSignature } from '../src/index';
 
 const SPACE_A = '10101010101041108110101010101010';
 const SPACE_B = '20202020202042208220202020202020';
@@ -325,5 +325,112 @@ describe('@geoprotocol/geo-sdk v2.1.0 APIs', () => {
     expect(presigned.method).toBe('PUT');
     expect(presigned.costUnits).toBe(20);
     expect(presigned.uploadUrl).toContain('X-Amz-Signature=');
+  });
+
+  test('v2.3.0 apiKeys, idempotent 1-call edits, webhooks + HMAC verification, and synced subscribe', async () => {
+    const seen: { method: string; url: string; idem: string | null; lastEv: string | null }[] = [];
+    const client = createGeoClient({
+      relayUrl: 'https://relay.test',
+      auth: 'session_jwt_123',
+      fetch: (async (input, init) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        const headers = new Headers(init?.headers);
+        seen.push({
+          method,
+          url,
+          idem: headers.get('idempotency-key'),
+          lastEv: headers.get('last-event-id'),
+        });
+        if (url.endsWith('/v1/auth/agents/tokens') && method === 'POST') {
+          return Response.json({
+            id: 'a'.repeat(32),
+            token: 'geo_agt_testkey123',
+            agent: '00000000-0000-4000-8000-000000000001',
+            delegation: 'b'.repeat(32),
+            label: 'CI Bot',
+            appId: 'geo.genesis',
+            actions: ['knowledge.read'],
+            resources: ['00000000000000000000000000000000'],
+            createdAt: 1765490000000,
+            expiresAt: null,
+          });
+        }
+        if (url.endsWith(`/v1/knowledge/spaces/${SPACE_A}/edits`) && method === 'POST') {
+          return Response.json({
+            mode: 'change_request',
+            spaceId: SPACE_A,
+            branchId: 'c'.repeat(32),
+            versionSeq: 1,
+            changeRequestId: 'd'.repeat(32),
+            status: 'open',
+          });
+        }
+        if (url.endsWith('/v1/webhooks') && method === 'POST') {
+          return Response.json({
+            id: 'e'.repeat(32),
+            url: 'https://hooks.example.com/geo',
+            events: ['space.updated'],
+            spaceId: null,
+            secret: 'whsec_0123456789abcdef0123456789abcdef0123456789abcdef',
+            createdAt: 1765490000,
+          });
+        }
+        if (url.endsWith('/v1/knowledge/subscribe')) {
+          return new Response(
+            'id: 7\nevent: synced\ndata: {"seq":7,"kind":"gql","etag":"\\"g-abc\\"","unchanged":true}\n\n',
+            { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
+          );
+        }
+        return Response.json({});
+      }) as typeof fetch,
+    });
+
+    const createdKey = await client.apiKeys.create({
+      label: 'CI Bot',
+      actions: ['knowledge.read'],
+    });
+    expect(createdKey.token).toBe('geo_agt_testkey123');
+
+    const editRes = await client.edits.submit(SPACE_A, {
+      edit: { version: 'geo-graph-edit/v1', ops: [] },
+      title: 'Update stats',
+    });
+    expect(editRes.mode).toBe('change_request');
+    expect(seen[1]?.idem).toBeTruthy();
+
+    const hook = await client.webhooks.create({
+      url: 'https://hooks.example.com/geo',
+      events: ['space.updated'],
+    });
+    expect(hook.secret).toStartWith('whsec_');
+
+    const events: { event: string; unchanged?: boolean }[] = [];
+    for await (const ev of client.subscribe({
+      spaceId: SPACE_A,
+      query: 'MATCH (n) RETURN n LIMIT 1',
+      lastEventId: 7,
+      lastEtag: '"g-abc"',
+    })) {
+      events.push({ event: ev.event, unchanged: ev.unchanged });
+    }
+    expect(events).toEqual([{ event: 'synced', unchanged: true }]);
+    expect(seen[3]?.lastEv).toBe('7');
+
+    // Verify HMAC-SHA256 webhook signature round-trip.
+    const payload = '{"event":"webhook.test"}';
+    const ts = Math.floor(Date.now() / 1000);
+    const enc = new TextEncoder();
+    const cryptoKey = await crypto.subtle.importKey(
+      'raw',
+      enc.encode(hook.secret),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign']
+    );
+    const mac = new Uint8Array(await crypto.subtle.sign('HMAC', cryptoKey, enc.encode(`${ts}.${payload}`)));
+    const hex = Array.from(mac, b => b.toString(16).padStart(2, '0')).join('');
+    expect(await verifyGeoWebhookSignature(payload, `t=${ts},v1=${hex}`, hook.secret)).toBe(true);
+    expect(await verifyGeoWebhookSignature(payload, `t=${ts},v1=${'0'.repeat(64)}`, hook.secret)).toBe(false);
   });
 });
