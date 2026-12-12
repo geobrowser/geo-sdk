@@ -4,7 +4,7 @@
  * Defaults to `https://relay.geobrowser.io` and allows developers to point to any Relay
  * instance (staging, localhost, self-hosted community Relay, or a same-origin browser proxy).
  */
-import type { GeoAgentDeviceExchange, GeoAgentDeviceStart, GeoAuthSession, GeoBranch, GeoBranchEditResult, GeoBranchSaveResult, GeoChangeRequest, GeoChangeRequestComment, GeoClientOptions, GeoDiffResult, GeoEntitiesBatchResponse, GeoEntityCard, GeoGeoqlQueryInput, GeoGeoqlQueryResponse, GeoGqlQueryInput, GeoGqlQueryRefusal, GeoGqlQueryResponse, GeoGqlQuerySuccess, GeoGraphEditV1, GeoObjectFinalizeResult, GeoObjectUploadGrant, GeoPublicSpacesResponse, GeoRequestOptions, GeoRow, GeoRowsPage, GeoRowsQueryInput, GeoSearchInput, GeoSearchResponse, GeoSpaceAccess, GeoSpaceSchema, GeoVersionItem, GeoWorkspacesResponse, GeoX402Challenge, GeoX402TopUpResult } from './types';
+import type { GeoAgentCapsResponse, GeoAgentDeviceExchange, GeoAgentDeviceStart, GeoAuthSession, GeoBillingBalance, GeoBillingReceiptsResponse, GeoBranch, GeoBranchEditResult, GeoBranchSaveResult, GeoChangeRequest, GeoChangeRequestComment, GeoClientOptions, GeoDiffResult, GeoEntitiesBatchResponse, GeoEntitiesCrossSpaceBatchInput, GeoEntitiesCrossSpaceBatchResponse, GeoEntityCard, GeoGeoqlQueryInput, GeoGeoqlQueryResponse, GeoGqlQueryInput, GeoGqlQueryRefusal, GeoGqlQueryResponse, GeoGqlQuerySuccess, GeoGraphEditV1, GeoObjectFinalizeResult, GeoObjectUploadGrant, GeoPublicSpacesResponse, GeoRequestOptions, GeoRow, GeoRowsPage, GeoRowsQueryInput, GeoSearchInput, GeoSearchResponse, GeoSetAgentCapInput, GeoSetAgentCapResponse, GeoSpaceAccess, GeoSpaceSchema, GeoSubscribeEvent, GeoSubscribeInput, GeoVersionItem, GeoWorkspacesResponse, GeoX402Challenge, GeoX402TopUpResult } from './types';
 export declare class GeoRelayError extends Error {
     readonly status: number;
     readonly code: string;
@@ -78,7 +78,11 @@ export interface GeoClient {
     iterateRows(spaceId: string, input: GeoRowsQueryInput, options?: GeoRequestOptions): AsyncIterable<GeoRow>;
     entity(spaceId: string, entityId: string, options?: GeoRequestOptions): Promise<GeoEntityCard>;
     entities(spaceId: string, entityIds: readonly string[], options?: GeoRequestOptions): Promise<GeoEntitiesBatchResponse>;
+    /** Cross-space batch hydration of 1..50 entities across 1..32 spaces in one call. */
+    entitiesCrossSpace(input: GeoEntitiesCrossSpaceBatchInput, options?: GeoRequestOptions): Promise<GeoEntitiesCrossSpaceBatchResponse>;
     search(input: GeoSearchInput, options?: GeoRequestOptions): Promise<GeoSearchResponse>;
+    /** Real-time reactive SSE subscription (`POST /v1/knowledge/subscribe`). */
+    subscribe<T = unknown>(input: GeoSubscribeInput, options?: GeoRequestOptions): AsyncIterable<GeoSubscribeEvent<T>>;
     readonly branches: {
         list(spaceId: string, input?: {
             status?: 'active' | 'all';
@@ -181,6 +185,10 @@ export interface GeoClient {
         exchangeAgentDevice(deviceCode: string, options?: GeoRequestOptions): Promise<GeoAgentDeviceExchange>;
     };
     readonly billing: {
+        getBalance(options?: GeoRequestOptions): Promise<GeoBillingBalance>;
+        getReceipts(options?: GeoRequestOptions): Promise<GeoBillingReceiptsResponse>;
+        getAgentCaps(options?: GeoRequestOptions): Promise<GeoAgentCapsResponse>;
+        setAgentCap(tokenId: string, input: GeoSetAgentCapInput, options?: GeoRequestOptions): Promise<GeoSetAgentCapResponse>;
         topUpX402(paymentSignature: string, options?: GeoRequestOptions): Promise<GeoX402TopUpResult>;
     };
     /** Low-level JSON-RPC 2.0 helper against `${relayUrl}/v1/mcp`. */

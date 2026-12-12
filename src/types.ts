@@ -48,6 +48,10 @@ export interface GeoRateLimitInfo {
   readonly resetAt?: number;
   readonly creditsRemaining?: number;
   readonly paymentResponse?: string;
+  readonly etag?: string;
+  readonly queryCost?: number;
+  readonly queryTimeMs?: number;
+  readonly agentCapRemaining?: number;
 }
 
 export type GeoPaymentHandler = (
@@ -61,6 +65,73 @@ export interface GeoX402TopUpResult {
   readonly freeRemaining: number;
   readonly freeLimit: number;
   readonly resetAt: number;
+}
+
+export interface GeoAgentCap {
+  readonly tokenId: string;
+  readonly capUnits: number;
+  readonly usedUnits: number;
+  readonly remainingUnits: number;
+  readonly windowMs: number;
+  readonly resetAt: number;
+  readonly updatedAt?: number;
+}
+
+export interface GeoBillingBalance {
+  readonly authenticated: boolean;
+  readonly freeLimit: number;
+  readonly freeUsed: number;
+  readonly freeRemaining: number;
+  readonly resetAt: number;
+  readonly creditsRemaining: number;
+  readonly lifetimeCredited: number;
+  readonly lifetimeTopUps: number;
+  readonly unitsPerUsd: number;
+  readonly agentCap?: GeoAgentCap;
+  readonly x402: {
+    readonly enabled: boolean;
+    readonly network: string;
+    readonly asset: string;
+    readonly payTo: string;
+    readonly priceAtomic: string;
+    readonly creditsPerPayment: number;
+  };
+}
+
+export interface GeoBillingReceipt {
+  readonly txHash: string;
+  readonly amountAtomic: string;
+  readonly credits: number;
+  readonly network: string;
+  readonly asset: string;
+  readonly settledAt: number;
+}
+
+export interface GeoBillingReceiptsResponse {
+  readonly receipts: readonly GeoBillingReceipt[];
+}
+
+export interface GeoAgentCapsResponse {
+  readonly caps: readonly GeoAgentCap[];
+}
+
+export interface GeoSetAgentCapInput {
+  /** Max allotment units for this agent token (`0` or `null` removes the cap). */
+  readonly capUnits: number | null;
+  /** Optional rolling window in ms (`0` = lifetime cap). */
+  readonly windowMs?: number;
+  /** Reset accumulated usage for this agent token to 0. */
+  readonly resetUsed?: boolean;
+}
+
+export interface GeoSetAgentCapResponse {
+  readonly tokenId: string;
+  readonly capUnits: number | null;
+  readonly usedUnits?: number;
+  readonly remainingUnits?: number;
+  readonly windowMs?: number;
+  readonly resetAt?: number;
+  readonly removed: boolean;
 }
 
 export interface GeoClientOptions {
@@ -101,6 +172,8 @@ export interface GeoRequestOptions {
   readonly bearer?: string | null;
   /** Explicit `PAYMENT-SIGNATURE` header attached to this request. */
   readonly paymentSignature?: string;
+  /** Optional `If-None-Match` ETag for conditional GET revalidation (`304 Not Modified`). */
+  readonly ifNoneMatch?: string;
   readonly headers?: Readonly<Record<string, string>>;
   /** Next.js fetch cache hint when running in Next.js RSC/Route Handlers. */
   readonly next?: { readonly revalidate?: number | false; readonly tags?: string[] };
@@ -189,6 +262,22 @@ export interface GeoGqlQueryInput {
   readonly params?: Readonly<Record<string, GeoGqlParamScalar>>;
   readonly limit?: number;
   readonly cursor?: string;
+  /** Validate and return dry-run plan metadata (costs 1 unit instead of 5). */
+  readonly explain?: boolean;
+}
+
+export interface GeoQueryExplainResponse {
+  readonly ok: true;
+  readonly explain: true;
+  readonly dryRun: true;
+  readonly kind: 'gql' | 'geoql';
+  readonly spaceIds: readonly string[];
+  readonly spacesCount: number;
+  readonly paramCount: number;
+  readonly limit: number;
+  readonly queryBytes: number;
+  readonly estimatedCostUnits: number;
+  readonly private: boolean;
 }
 
 export interface GeoGqlQuerySuccess {
@@ -221,6 +310,8 @@ export interface GeoGeoqlQueryInput {
   readonly params?: Readonly<Record<string, GeoGqlParamScalar>>;
   readonly limit?: number;
   readonly cursor?: string;
+  /** Validate and return dry-run plan metadata (costs 1 unit instead of 5). */
+  readonly explain?: boolean;
 }
 
 export interface GeoGeoqlPage {
@@ -296,10 +387,54 @@ export interface GeoEntitiesBatchResponse {
   readonly entities: readonly GeoEntityCard[];
 }
 
-export interface GeoSearchInput {
-  readonly query: string;
+export interface GeoEntitiesCrossSpaceBatchInput {
+  readonly spaceIds: readonly string[];
+  readonly entityIds: readonly string[];
+}
+
+export interface GeoEntitiesCrossSpaceBatchResponse {
   readonly spaceId?: string;
+  readonly spaceIds?: readonly string[];
+  readonly entities: readonly GeoEntityCard[];
+}
+
+export type GeoSearchMode = 'bm25' | 'typeahead' | 'exact' | 'vector' | 'hybrid';
+export type GeoSearchMetric = 'cosine' | 'l2' | 'inner_product';
+export type GeoSearchFusion = 'rrf' | 'linear';
+
+export interface GeoSearchInput {
+  readonly query?: string;
+  readonly spaceId?: string;
+  readonly typeId?: string;
   readonly limit?: number;
+  readonly mode?: GeoSearchMode;
+  readonly propertyId?: string;
+  readonly embeddingSpaceId?: string;
+  readonly embedding?: readonly number[];
+  readonly metric?: GeoSearchMetric;
+  readonly fusion?: GeoSearchFusion;
+}
+
+export interface GeoSubscribeInput {
+  readonly spaceId?: string;
+  readonly spaceIds?: readonly string[];
+  /** ISO GQL query string (provide either `query` or `doc`). */
+  readonly query?: string;
+  /** Parameterized GeoQL document (provide either `doc` or `query`). */
+  readonly doc?: string;
+  readonly params?: Readonly<Record<string, GeoGqlParamScalar>>;
+  readonly limit?: number;
+  readonly pollIntervalMs?: number;
+  readonly maxEvents?: number;
+}
+
+export interface GeoSubscribeEvent<T = unknown> {
+  readonly event: 'snapshot' | 'delta' | 'error';
+  readonly seq?: number;
+  readonly kind?: 'gql' | 'geoql';
+  readonly etag?: string;
+  readonly result?: T;
+  readonly error?: string;
 }
 
 export interface GeoSearchHit {

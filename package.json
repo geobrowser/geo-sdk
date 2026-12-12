@@ -1,6 +1,6 @@
 {
   "name": "@geoprotocol/geo-sdk",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Unified Relay-first TypeScript SDK for reading, querying (ISO GQL), branching, and contributing to public and private Geo knowledge spaces.",
   "type": "module",
   "main": "./dist/index.js",
@@ -30,6 +30,11 @@
       "types": "./dist/geoql-builder.d.ts",
       "import": "./dist/geoql-builder.js",
       "default": "./src/geoql-builder.ts"
+    },
+    "./x402": {
+      "types": "./dist/x402.d.ts",
+      "import": "./dist/x402.js",
+      "default": "./src/x402.ts"
     }
   },
   "files": [

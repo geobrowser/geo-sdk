@@ -63,14 +63,32 @@ function extractRateLimitInfo(headers) {
     const resetAt = parseIntHeader(headers, 'x-ratelimit-reset');
     const creditsRemaining = parseIntHeader(headers, 'x-geo-credits-remaining');
     const paymentResponse = headers.get('payment-response') ?? undefined;
+    const etag = headers.get('etag') ?? undefined;
+    const queryCost = parseIntHeader(headers, 'x-geo-query-cost');
+    const queryTimeMs = parseIntHeader(headers, 'x-geo-query-time-ms');
+    const agentCapRemaining = parseIntHeader(headers, 'x-geo-agent-cap-remaining');
     if (limit === undefined &&
         remaining === undefined &&
         resetAt === undefined &&
         creditsRemaining === undefined &&
-        paymentResponse === undefined) {
+        paymentResponse === undefined &&
+        etag === undefined &&
+        queryCost === undefined &&
+        queryTimeMs === undefined &&
+        agentCapRemaining === undefined) {
         return null;
     }
-    return { limit, remaining, resetAt, creditsRemaining, paymentResponse };
+    return {
+        limit,
+        remaining,
+        resetAt,
+        creditsRemaining,
+        paymentResponse,
+        etag,
+        queryCost,
+        queryTimeMs,
+        agentCapRemaining,
+    };
 }
 function parseX402Challenge(parsed, rawHeader) {
     const accepts = Array.isArray(parsed.accepts)
@@ -166,6 +184,9 @@ export function createGeoClient(config = {}) {
             headers.Authorization = `Bearer ${token}`;
         if (init.options?.paymentSignature) {
             headers['PAYMENT-SIGNATURE'] = init.options.paymentSignature;
+        }
+        if (init.options?.ifNoneMatch) {
+            headers['If-None-Match'] = init.options.ifNoneMatch;
         }
         if (init.contentType) {
             headers['Content-Type'] = init.contentType;
@@ -326,12 +347,14 @@ export function createGeoClient(config = {}) {
             }
             return requestJson('/v1/knowledge/query', {
                 method: 'POST',
+                query: input.explain ? { dryRun: true } : undefined,
                 body: {
                     spaceIds,
                     query: input.query,
                     ...(input.params ? { params: input.params } : {}),
                     ...(input.limit !== undefined ? { limit: input.limit } : {}),
                     ...(input.cursor ? { cursor: input.cursor } : {}),
+                    ...(input.explain ? { explain: true } : {}),
                 },
                 options,
             });
@@ -347,12 +370,14 @@ export function createGeoClient(config = {}) {
             }
             return requestJson('/v1/knowledge/geoql', {
                 method: 'POST',
+                query: input.explain ? { dryRun: true } : undefined,
                 body: {
                     spaceIds,
                     doc: input.doc,
                     ...(input.params ? { params: input.params } : {}),
                     ...(input.limit !== undefined ? { limit: input.limit } : {}),
                     ...(input.cursor ? { cursor: input.cursor } : {}),
+                    ...(input.explain ? { explain: true } : {}),
                 },
                 options,
             });
@@ -418,15 +443,123 @@ export function createGeoClient(config = {}) {
                 options,
             });
         },
+        entitiesCrossSpace(input, options) {
+            return requestJson('/v1/knowledge/entities/batch', {
+                method: 'POST',
+                body: {
+                    spaceIds: input.spaceIds.map(id => normalizeHexId(id, 'spaceId')),
+                    entityIds: input.entityIds.map(id => normalizeHexId(id, 'entityId')),
+                },
+                options,
+            });
+        },
         search(input, options) {
+            const usePost = Boolean(input.embedding?.length ||
+                input.mode === 'vector' ||
+                input.mode === 'hybrid' ||
+                input.propertyId ||
+                input.embeddingSpaceId);
+            if (usePost) {
+                return requestJson('/v1/knowledge/search', {
+                    method: 'POST',
+                    body: {
+                        ...(input.query ? { query: input.query } : {}),
+                        ...(input.spaceId ? { spaceId: normalizeHexId(input.spaceId, 'spaceId') } : {}),
+                        ...(input.typeId ? { typeId: normalizeHexId(input.typeId, 'typeId') } : {}),
+                        ...(input.limit !== undefined ? { limit: input.limit } : {}),
+                        ...(input.mode ? { mode: input.mode } : {}),
+                        ...(input.propertyId ? { propertyId: normalizeHexId(input.propertyId, 'propertyId') } : {}),
+                        ...(input.embeddingSpaceId ? { embeddingSpaceId: input.embeddingSpaceId } : {}),
+                        ...(input.embedding ? { embedding: input.embedding } : {}),
+                        ...(input.metric ? { metric: input.metric } : {}),
+                        ...(input.fusion ? { fusion: input.fusion } : {}),
+                    },
+                    options,
+                });
+            }
             return requestJson('/v1/knowledge/search', {
                 query: {
                     query: input.query,
                     space: input.spaceId ? normalizeHexId(input.spaceId, 'spaceId') : undefined,
+                    typeId: input.typeId ? normalizeHexId(input.typeId, 'typeId') : undefined,
+                    mode: input.mode,
                     limit: input.limit,
                 },
                 options,
             });
+        },
+        async *subscribe(input, options) {
+            const spaceIds = input.spaceIds?.length
+                ? input.spaceIds.map(id => normalizeHexId(id, 'spaceId'))
+                : input.spaceId
+                    ? [normalizeHexId(input.spaceId, 'spaceId')]
+                    : [];
+            if (spaceIds.length === 0) {
+                throw new Error('subscribe requires spaceId or non-empty spaceIds');
+            }
+            const { response } = await executeFetch('/v1/knowledge/subscribe', {
+                method: 'POST',
+                body: JSON.stringify({
+                    spaceIds,
+                    ...(input.doc ? { doc: input.doc } : { query: input.query }),
+                    ...(input.params ? { params: input.params } : {}),
+                    ...(input.limit !== undefined ? { limit: input.limit } : {}),
+                    ...(input.pollIntervalMs !== undefined ? { pollIntervalMs: input.pollIntervalMs } : {}),
+                    ...(input.maxEvents !== undefined ? { maxEvents: input.maxEvents } : {}),
+                }),
+                contentType: 'application/json',
+                accept: 'text/event-stream',
+                options: { ...options, timeoutMs: options?.timeoutMs ?? 60 * 60 * 1000 },
+            });
+            if (!response.ok || !response.body) {
+                throw new GeoRelayError(response.status, 'subscribe_failed');
+            }
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+            let buf = '';
+            let eventName = 'snapshot';
+            const dataLines = [];
+            try {
+                while (true) {
+                    const { done, value } = await reader.read();
+                    if (done)
+                        break;
+                    buf += decoder.decode(value, { stream: true });
+                    let idx;
+                    while ((idx = buf.indexOf('\n')) !== -1) {
+                        const line = buf.slice(0, idx).replace(/\r$/, '');
+                        buf = buf.slice(idx + 1);
+                        if (line === '') {
+                            if (dataLines.length > 0) {
+                                const raw = dataLines.join('\n');
+                                dataLines.length = 0;
+                                const parsed = JSON.parse(raw);
+                                yield {
+                                    event: eventName,
+                                    seq: typeof parsed.seq === 'number' ? parsed.seq : undefined,
+                                    kind: parsed.kind === 'gql' || parsed.kind === 'geoql' ? parsed.kind : undefined,
+                                    etag: typeof parsed.etag === 'string' ? parsed.etag : undefined,
+                                    result: parsed.result,
+                                    error: typeof parsed.error === 'string' ? parsed.error : undefined,
+                                };
+                            }
+                            eventName = 'snapshot';
+                            continue;
+                        }
+                        if (line.startsWith('event:')) {
+                            const ev = line.slice(6).trim();
+                            if (ev === 'snapshot' || ev === 'delta' || ev === 'error')
+                                eventName = ev;
+                        }
+                        else if (line.startsWith('data:')) {
+                            dataLines.push(line.slice(5).trimStart());
+                        }
+                    }
+                }
+            }
+            finally {
+                reader.releaseLock();
+            }
         },
         branches: {
             list(spaceId, input, options) {
@@ -625,6 +758,26 @@ export function createGeoClient(config = {}) {
             },
         },
         billing: {
+            getBalance(options) {
+                return requestJson('/v1/billing/balance', { options });
+            },
+            getReceipts(options) {
+                return requestJson('/v1/billing/receipts', { options });
+            },
+            getAgentCaps(options) {
+                return requestJson('/v1/billing/agent-caps', { options });
+            },
+            setAgentCap(tokenId, input, options) {
+                return requestJson(`/v1/billing/agent-caps/${encodeURIComponent(tokenId)}`, {
+                    method: 'PUT',
+                    body: {
+                        capUnits: input.capUnits ?? 0,
+                        ...(input.windowMs !== undefined ? { windowMs: input.windowMs } : {}),
+                        ...(input.resetUsed !== undefined ? { resetUsed: input.resetUsed } : {}),
+                    },
+                    options,
+                });
+            },
             topUpX402(paymentSignature, options) {
                 return requestJson('/v1/billing/x402/topup', {
                     method: 'POST',

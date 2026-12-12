@@ -37,4 +37,17 @@ export {
   randomUuidHex,
   SYS,
 } from './identity';
+export {
+  BASE_MAINNET_CAIP2,
+  BASE_MAINNET_CHAIN_ID,
+  BASE_MAINNET_USDC,
+  buildEip3009TypedData,
+  createX402PaymentHandler,
+  encodeX402PaymentSignature,
+  parseEvmChainId,
+  randomBytes32Hex,
+  type CreateX402PaymentHandlerOptions,
+  type Eip3009Authorization,
+  type Eip3009TypedData,
+} from './x402';
 export type * from './types';
