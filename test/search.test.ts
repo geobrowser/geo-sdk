@@ -1,0 +1,554 @@
+import { describe, expect, test } from 'bun:test';
+import { createGeoClient, SYS } from '../src';
+import {
+  applyTypeAwareMmr,
+  BoundedTtlCache,
+  buildDynamicOntologyIndex,
+  buildLiveOntologyGraphFromSchema,
+  CircuitBreaker,
+  compileAuthorityScanToGql,
+  compileQueryToIr,
+  compileRoleScanToGql,
+  compileSearchIntentToGql,
+  computeDbsfNormalizedScores,
+  decodeRelayGqlRows,
+  expandLocationAdminVariants,
+  expandPlaceSpellingVariants,
+  expandPushdownTypeIds,
+  expandTypeIdsWithSubtypes,
+  extractNegatedTerms,
+  foldDiacritics,
+  hasSportLeagueConflict,
+  isSubtypeOrSame,
+  lookupOntologyPropertyId,
+  mergeStructuredIrIntoPlan,
+  normalizeCrossLingualQuery,
+  normalizeLocationSync,
+  type OntologySeed,
+  parseNaturalLanguageIntent,
+  queryRelaySemanticSearch,
+  reconcileTypesWithLiveOntology,
+  refineIntentWithLiveDictionaries,
+  rerankCandidatesWithVoyage,
+  resolveCreatorEdgeIds,
+  SearchCancellationTree,
+  SearchPipelineTracker,
+  selectCoherentComparePair,
+  setCachedLiveOntologyGraphForTests,
+  SingleflightGroup,
+  splitHybridWaveContribution,
+  warmLiveOntologyGraph,
+} from '../src/search';
+
+const SAMPLE_SEED: OntologySeed = {
+  types: [
+    { id: '11111111111141118111111111111111', name: 'Restaurant', label: 'Restaurant' },
+    { id: '22222222222242228222222222222222', name: 'Film', label: 'Film' },
+    { id: '33333333333343338333333333333333', name: 'Hotel', label: 'Hotel' },
+    { id: '44444444444444448444444444444444', name: 'Person', label: 'Person' },
+  ],
+  apps: [
+    {
+      id: 'dining',
+      label: 'Dining',
+      spaces: ['188e877b939f4e0aa7b3575ff8e7235d', '298fc8f58a6c4929b2f0430f8c03adce'],
+      typeRefs: [{ typeId: '11111111111141118111111111111111', weight: 50 }],
+    },
+    {
+      id: 'film',
+      label: 'Film',
+      spaces: ['dd18e3f62b4e4ba19bd038b7ef80bf0a'],
+      typeRefs: [{ typeId: '22222222222242228222222222222222', weight: 50 }],
+    },
+    {
+      id: 'travel',
+      label: 'Travel',
+      spaces: ['df65f46b97974cc0a43390a65a4351d9', '84a679ce188f061ac9a92380bac2bab5'],
+      typeRefs: [{ typeId: '33333333333343338333333333333333', weight: 50 }],
+    },
+  ],
+  propIds: {
+    locatedIn: 'aaaaaaaaaaaa4aaa8aaaaaaaaaaaaaaa',
+    country: 'bbbbbbbbbbbb4bbb8bbbbbbbbbbbbbbb',
+    countryOfOrigin: 'cccccccccccc4ccc8ccccccccccccccc',
+    director: 'dddddddddddd4ddd8ddddddddddddddd',
+    creator: 'eeeeeeeeeeee4eee8eeeeeeeeeeeeeee',
+    year: 'ffffffffffff4fff8fffffffffffffff',
+    wikipediaViews: '99999999999949998999999999999999',
+  },
+};
+
+describe('@geoprotocol/geo-sdk/search state machines & bounded structures', () => {
+  test('BoundedTtlCache enforces LRU eviction and TTL expiration', () => {
+    let clock = 1_000;
+    const cache = new BoundedTtlCache<string, number>({
+      maxEntries: 2,
+      ttlMs: 500,
+      now: () => clock,
+    });
+    cache.set('a', 1);
+    cache.set('b', 2);
+    // Touch 'a' so 'b' becomes LRU
+    expect(cache.get('a')).toBe(1);
+    cache.set('c', 3);
+    expect(cache.get('b')).toBeUndefined();
+    expect(cache.get('a')).toBe(1);
+    expect(cache.get('c')).toBe(3);
+
+    clock = 1_600;
+    expect(cache.get('a')).toBeUndefined();
+    expect(cache.size).toBe(0);
+  });
+
+  test('SingleflightGroup deduplicates concurrent loads for the same key', async () => {
+    const sf = new SingleflightGroup<string, number>();
+    let calls = 0;
+    const [r1, r2, r3] = await Promise.all([
+      sf.run('places', async () => {
+        calls += 1;
+        await new Promise(r => setTimeout(r, 15));
+        return 42;
+      }),
+      sf.run('places', async () => {
+        calls += 1;
+        return 99;
+      }),
+      sf.run('places', async () => {
+        calls += 1;
+        return 100;
+      }),
+    ]);
+    expect(calls).toBe(1);
+    expect([r1, r2, r3]).toEqual([42, 42, 42]);
+    expect(sf.activeCount).toBe(0);
+  });
+
+  test('CircuitBreaker transitions closed -> open -> half_open -> closed and ignores AbortError', () => {
+    let now = 10_000;
+    const breaker = new CircuitBreaker({ cooldownMs: 1_000, failureThreshold: 2, now: () => now });
+    expect(breaker.state).toBe('closed');
+
+    // Caller AbortError MUST NOT trip the breaker
+    const abortErr = Object.assign(new Error('aborted'), { name: 'AbortError' });
+    breaker.recordFailure({ error: abortErr });
+    breaker.recordFailure({ error: abortErr });
+    expect(breaker.state).toBe('closed');
+
+    // Two real transport failures open the circuit
+    breaker.recordFailure();
+    expect(breaker.state).toBe('closed');
+    breaker.recordFailure();
+    expect(breaker.state).toBe('open');
+    expect(breaker.canPass()).toBe(false);
+
+    // Cooldown elapses -> half_open admits exactly 1 probe
+    now = 11_001;
+    expect(breaker.state).toBe('half_open');
+    expect(breaker.canPass()).toBe(true);
+    expect(breaker.canPass()).toBe(false);
+
+    breaker.recordSuccess();
+    expect(breaker.state).toBe('closed');
+    expect(breaker.canPass()).toBe(true);
+  });
+
+  test('SearchCancellationTree keeps requestSignal alive for reranking after completeWaves()', async () => {
+    const tree = new SearchCancellationTree({ requestTimeoutMs: 5_000 });
+    expect(tree.phase).toBe('active');
+
+    tree.cancelFallbacks();
+    expect(tree.fallbackSignal.aborted).toBe(true);
+    expect(tree.waveSignal.aborted).toBe(false);
+    expect(tree.requestSignal.aborted).toBe(false);
+
+    // Early wave completion cancels retrieval stragglers WITHOUT aborting requestSignal!
+    tree.completeWaves();
+    expect(tree.phase).toBe('waves_completed');
+    expect(tree.waveSignal.aborted).toBe(true);
+    expect(tree.requestSignal.aborted).toBe(false);
+
+    // Reranker bound to requestSignal succeeds cleanly after completeWaves()
+    const reranked = await rerankCandidatesWithVoyage({
+      query: 'cozy family board games',
+      apiKey: 'pa-test',
+      signal: tree.requestSignal,
+      candidates: [
+        { id: '1', name: 'Chess', primaryType: 'Game', description: 'Abstract strategy', score: 100 },
+        { id: '2', name: 'Ticket to Ride', primaryType: 'Game', description: 'Family board game', score: 90 },
+      ],
+      fetchImpl: (async (_url, init) => {
+        expect(init?.signal?.aborted).toBe(false);
+        return new Response(
+          JSON.stringify({
+            data: [
+              { index: 1, relevance_score: 0.96 },
+              { index: 0, relevance_score: 0.35 },
+            ],
+          }),
+          { status: 200 }
+        );
+      }) as typeof fetch,
+    });
+    expect(reranked?.[0]?.id).toBe('2');
+    tree.dispose();
+  });
+
+  test('SearchPipelineTracker enforces monotonic stage progression', () => {
+    let t = 0;
+    const tracker = new SearchPipelineTracker(() => (t += 10));
+    tracker.transitionTo('resolve_slots');
+    tracker.transitionTo('dispatch_waves');
+    tracker.transitionTo('score_and_fuse');
+    expect(() => tracker.transitionTo('parse_ir')).toThrow();
+    const timings = tracker.finish();
+    expect(timings.totalMs).toBeGreaterThan(0);
+    expect(timings.byStageMs.dispatch_waves).toBe(10);
+  });
+});
+
+describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', () => {
+  const ontology = buildDynamicOntologyIndex(SAMPLE_SEED);
+
+  test('GQL compiler emits NULL-safe description predicate and WITH ONTOLOGY ALIGNMENT on all plans', () => {
+    const restType = ontology.typesByPhrase.get('restaurant')![0]!;
+    const intent = parseNaturalLanguageIntent('Best restaurants in München', ontology);
+    const plans = compileSearchIntentToGql({
+      intent,
+      ontology,
+      targetType: restType,
+      projectedProps: [SYS.Name],
+    });
+    expect(plans.length).toBeGreaterThanOrEqual(1);
+    // Must normalize München -> Munich AND guard NULL descriptions in 3-valued GQL WHERE
+    expect(Object.values(plans[0]!.params)).toContain('Munich');
+    expect(plans[0]!.query).toContain(`(n.\`${SYS.Description}\` IS NULL OR NOT toLower(n.\`${SYS.Description}\`) CONTAINS`);
+
+    const personType = ontology.typesByPhrase.get('person')![0]!;
+    const roleScan = compileRoleScanToGql({
+      stems: ['physicist'],
+      roleType: personType,
+      ontology,
+    });
+    expect(roleScan?.query.startsWith('WITH ONTOLOGY ALIGNMENT MATCH')).toBe(true);
+
+    const authScan = compileAuthorityScanToGql({
+      targetType: restType,
+      ontology,
+      projectedProps: [SYS.Name],
+    });
+    expect(authScan?.query.startsWith('WITH ONTOLOGY ALIGNMENT MATCH')).toBe(true);
+  });
+
+  test('multi-property creator edge (:p1|p2) and per-row spaceId decoding work end to end', () => {
+    const filmType = ontology.typesByPhrase.get('film')![0]!;
+    const intent = parseNaturalLanguageIntent('Movies directed by Christopher Nolan', ontology);
+    const creatorEdges = resolveCreatorEdgeIds({
+      creatorVerb: intent.creatorVerb,
+      targetType: filmType,
+      ontology,
+    });
+    expect(creatorEdges.length).toBe(2);
+    const plans = compileSearchIntentToGql({
+      intent,
+      ontology,
+      targetType: filmType,
+      projectedProps: [SYS.Name],
+      creatorProps: creatorEdges,
+      useMultiPropEdge: true,
+    });
+    expect(plans.length).toBe(1);
+    expect(plans[0]!.query).toContain(`-[:\`${creatorEdges[0]}\`|\`${creatorEdges[1]}\`]->(c)`);
+
+    const decoded = decodeRelayGqlRows(
+      [
+        {
+          entityId: { id: 'aaaaaaaaaaaaaaaa4aaa8aaaaaaaaaaa', spaceId: '298fc8f58a6c4929b2f0430f8c03adce' },
+          p00: 'Oppenheimer',
+        },
+      ],
+      [SYS.Name],
+      '188e877b939f4e0aa7b3575ff8e7235d'
+    );
+    expect(decoded[0]?.sourceSpace).toBe('298fc8f58a6c4929b2f0430f8c03adce');
+  });
+
+  test('mergeStructuredIrIntoPlan preserves all 8 LLM StructuredQueryIr fields', () => {
+    const raw = 'acclaimed films from the nineties without heavy violence';
+    const baseIntent = parseNaturalLanguageIntent('underrated classics', ontology);
+    const baseIr = compileQueryToIr(raw, baseIntent, ontology);
+    const merged = mergeStructuredIrIntoPlan({
+      intent: baseIntent,
+      ir: baseIr,
+      ontology,
+      llm: {
+        targetType: 'Film',
+        location: 'France',
+        creator: 'Luc Besson',
+        includeTerms: ['neo-noir', 'thriller'],
+        excludeTerms: ['superhero'],
+        minYear: 1990,
+        maxYear: 1999,
+        semanticQuery: 'acclaimed 1990s French neo-noir thriller films',
+      },
+    });
+    expect(merged.intent.matchedTypes[0]?.name).toBe('Film');
+    expect(merged.intent.locationPhrase).toBe('France');
+    expect(merged.intent.creatorPhrase).toBe('Luc Besson');
+    expect(merged.intent.yearRange).toEqual({ min: 1990, max: 1999 });
+    expect(merged.intent.qualifierTokens).toContain('thriller');
+    expect(merged.ir.excludeTerms).toContain('marvel');
+    expect(merged.ir.semanticQuery).toBe('acclaimed 1990s French neo-noir thriller films');
+  });
+
+  test('splitHybridWaveContribution & queryRelaySemanticSearch avoid matchedLegs ordinal double-counting', async () => {
+    const split = splitHybridWaveContribution({
+      waveContrib: 100,
+      mode: 'hybrid',
+      matchedLegs: 3,
+      weights: { dense: 1.2, lexical: 0.8 },
+    });
+    // Partitioned energy with +18% agreement bonus = 118 total (never 200 double-counted!)
+    expect(Math.round(split.denseDelta + split.lexicalDelta)).toBe(118);
+
+    const hits = await queryRelaySemanticSearch({
+      query: 'Best sushi in Tokyo',
+      mode: 'hybrid',
+      spaceIds: ['188e877b939f4e0aa7b3575ff8e7235d'],
+      relayToken: 'test-token',
+      fetchImpl: (async () =>
+        new Response(
+          JSON.stringify({
+            results: [
+              // Rank 3 with single-leg RRF score 1/63 (~0.01587) where legacy Relay put ordinal=3 in matchedLegs!
+              { id: '11111111111141118111111111111111', name: 'Single Leg Hit', score: 1 / 63, matchedLegs: 3 },
+              // True dual-leg RRF score 1/61 + 1/62 (~0.03252 > 1/61)
+              { id: '22222222222242228222222222222222', name: 'Dual Leg Hit', score: 1 / 61 + 1 / 62, ordinal: 1, matchedLegs: 3 },
+            ],
+          }),
+          { status: 200 }
+        )) as typeof fetch,
+    });
+    const singleLeg = hits.find(h => h.name === 'Single Leg Hit');
+    const dualLeg = hits.find(h => h.name === 'Dual Leg Hit');
+    expect(singleLeg?.matchedLegs).toBe(2);
+    expect(dualLeg?.matchedLegs).toBe(3);
+  });
+
+  test('lexicon, gazetteer, DBSF, MMR, and root GeoClient.search multi-space POST work cleanly', async () => {
+    expect(foldDiacritics('São Paulo & Zürich')).toBe('Sao Paulo & Zurich');
+    expect(expandPlaceSpellingVariants('München')).toContain('Munich');
+    expect(normalizeLocationSync('sf')).toEqual({ canonicalName: 'San Francisco', isCountry: false });
+    expect(extractNegatedTerms('sci-fi movies without superheroes')).toContain('superhero');
+
+    const refined = refineIntentWithLiveDictionaries({
+      intent: parseNaturalLanguageIntent('Tokyo sushi', ontology),
+      ontology,
+      placeEntries: [{ id: 'aaaa1111aaaa41118111111111111111', name: 'Tokyo', views: 500_000, isDestination: true }],
+      foodLexicon: new Set(['sushi']),
+    });
+    expect(refined.intent.matchedTypes[0]?.name).toBe('Restaurant');
+    expect(refined.intent.locationPhrase).toBe('Tokyo');
+
+    const dbsf = computeDbsfNormalizedScores([0.92, 0.75, 0.41]);
+    expect(dbsf[0]!).toBeGreaterThan(dbsf[2]!);
+
+    const mmr = applyTypeAwareMmr(
+      [
+        { id: '1', title: 'Paris', primaryType: 'city', score: 100 },
+        { id: '2', title: 'Paris Metro', primaryType: 'city', score: 95 },
+        { id: '3', title: 'Paris, Texas', primaryType: 'film', score: 92 },
+      ],
+      2
+    );
+    expect(mmr.map(x => x.id)).toEqual(['1', '3']);
+
+    let capturedBody: Record<string, unknown> | null = null;
+    const geo = createGeoClient({
+      relayUrl: 'https://relay.geobrowser.io',
+      fetch: (async (_url, init) => {
+        capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        return new Response(JSON.stringify({ query: 'tokyo', spaceId: null, results: [] }), { status: 200 });
+      }) as typeof fetch,
+    });
+    await geo.search({
+      query: 'tokyo',
+      mode: 'auto',
+      spaceIds: ['188e877b939f4e0aa7b3575ff8e7235d', 'df65f46b97974cc0a43390a65a4351d9'],
+      hydrate: 'card',
+      rerank: 'auto',
+    });
+    expect(capturedBody).toMatchObject({
+      query: 'tokyo',
+      mode: 'hybrid',
+      spaceIds: ['188e877b939f4e0aa7b3575ff8e7235d', 'df65f46b97974cc0a43390a65a4351d9'],
+      hydrate: 'card',
+      rerank: 'auto',
+    });
+  });
+
+  test('unified LiveOntologyGraph (1-RTT GET /v1/knowledge/ontology), ascending typeIds[], cross-lingual & coherent compare', async () => {
+    const orgId = 'ffffffff111141118111111111111111';
+    const companyId = '22222222111141118111111111111111';
+    const nonprofitId = 'aaaaaaaa111141118111111111111111';
+    const popPropId = 'cc4d224a675544f0b4981577167d48f1';
+    const internalTypeId = '99999999111141118111111111111111';
+
+    let ontologyGetCount = 0;
+    const mockSchema = {
+      spaceId: '666b6cf365e248329359cb7393cca449',
+      types: [
+        { id: orgId, name: 'Organization', properties: [] },
+        { id: companyId, name: 'Company', subtypeOf: [orgId], properties: [] },
+        { id: nonprofitId, name: 'Nonprofit', subtypeOf: [orgId], properties: [] },
+        { id: internalTypeId, name: 'UI Block', shouldIndex: false, properties: [] },
+      ],
+      properties: [{ id: popPropId, name: 'Population', valueType: 'Number', targetTypes: [] }],
+      subtypeEdges: [
+        { subtypeId: companyId, supertypeId: orgId },
+        { subtypeId: nonprofitId, supertypeId: orgId },
+      ],
+      nonIndexedTypeIds: [internalTypeId],
+    };
+
+    try {
+      const graph = await warmLiveOntologyGraph({
+        force: true,
+        relayOrigin: 'https://relay.example.test',
+        fetchImpl: (async (url) => {
+          expect(String(url)).toBe('https://relay.example.test/v1/knowledge/ontology');
+          ontologyGetCount++;
+          return new Response(JSON.stringify(mockSchema), { status: 200 });
+        }) as typeof fetch,
+      });
+      expect(ontologyGetCount).toBe(1);
+      expect(graph).not.toBeNull();
+      expect(isSubtypeOrSame(graph, nonprofitId, orgId)).toBe(true);
+      expect(lookupOntologyPropertyId(graph, 'population')).toBe(popPropId);
+      expect(graph!.nonIndexedTypeIds.has(internalTypeId)).toBe(true);
+
+      // Must be strictly ascending for GeoDB `wire/search.zig:typesAscending`
+      const expanded = expandTypeIdsWithSubtypes(graph, [orgId], 16);
+      expect(expanded).toEqual([companyId, nonprofitId, orgId]);
+
+      const reconciled = reconcileTypesWithLiveOntology({
+        preferredTypes: [],
+        qualifierTokens: ['organizations', 'climate'],
+        ontology,
+        liveGraph: buildLiveOntologyGraphFromSchema(mockSchema),
+      });
+      expect(reconciled[0]?.id).toBe(orgId);
+      // Umbrella supertype (`Organization`) expands on wire, while concrete app-backed leaf (`Film`) stays len=1!
+      expect(expandPushdownTypeIds(graph, reconciled, 16)).toEqual([companyId, nonprofitId, orgId]);
+      const filmType = ontology.typesByPhrase.get('film')![0]!;
+      expect(expandPushdownTypeIds(graph, [filmType], 16)).toEqual([filmType.id]);
+
+      // Q020 fix: "Van Gogh famous paintings" -> 0ms creatorPhrase + CONTAINS (not exact `= "Van Gogh"`)
+      const artSeed: OntologySeed = {
+        ...SAMPLE_SEED,
+        types: [...SAMPLE_SEED.types, { id: '55555555555545558555555555555555', name: 'Artwork', label: 'Artwork' }],
+        propIds: { ...SAMPLE_SEED.propIds, creator: 'e200041dba1a4ca7b28497fe22d8e234' },
+      };
+      const artOnt = buildDynamicOntologyIndex(artSeed);
+      const vgIntent = parseNaturalLanguageIntent('Van Gogh famous paintings', artOnt);
+      expect(vgIntent.creatorPhrase).toBe('Van Gogh');
+      const vgPlans = compileSearchIntentToGql({
+        intent: vgIntent,
+        ontology: artOnt,
+        targetType: vgIntent.matchedTypes[0]!,
+        projectedProps: [SYS.Name],
+        creatorProps: resolveCreatorEdgeIds({ creatorVerb: vgIntent.creatorVerb, targetType: vgIntent.matchedTypes[0], ontology: artOnt }),
+      });
+      expect(vgPlans[0]?.query).toContain('CONTAINS toLower($p0)');
+
+      // Q104 fix: "Shinjuku" expands to exact `.pv`-seekable `("Shinjuku" OR "Shinjuku-ku")`
+      expect(expandLocationAdminVariants('Shinjuku')).toEqual(['Shinjuku', 'Shinjuku-ku']);
+      const shinjukuIntent = parseNaturalLanguageIntent('bars in Shinjuku', ontology);
+      const shinjukuPlans = compileSearchIntentToGql({
+        intent: { ...shinjukuIntent, locationPhrase: 'Shinjuku' },
+        ontology,
+        targetType: ontology.typesByPhrase.get('restaurant')![0]!,
+        projectedProps: [SYS.Name],
+      });
+      expect(shinjukuPlans[0]?.query).toContain('OR p.`a126ca530c8e48d5b88882c734c38935` = $p1');
+
+      expect(normalizeCrossLingualQuery('restaurantes en Madrid')).toBe('restaurants in Madrid');
+      expect(normalizeCrossLingualQuery('東京のラーメン')).toBe('Tokyo ramen');
+      expect(hasSportLeagueConflict('NBA teams in Texas', 'MLB baseball team in Texas')).toBe(true);
+      expect(hasSportLeagueConflict('NBA teams in Texas', 'NBA basketball team in San Antonio')).toBe(false);
+
+      const pair = selectCoherentComparePair(
+        [
+          { name: 'Inception', score: 320, typeIds: [companyId] },
+          { name: 'Interstellar', score: 310, typeIds: ['22222222222242228222222222222222'] },
+          { name: 'Inception', score: 295, typeIds: ['22222222222242228222222222222222'] },
+        ],
+        ['inception', 'interstellar'],
+        graph
+      );
+      expect(pair).toEqual([2, 1]);
+
+      // Verify root `geo.ontology()` + `geo.search()` ascending typeIds[]
+      let seenSearchTypes: string[] = [];
+      const geo = createGeoClient({
+        relayUrl: 'https://relay.example.test',
+        fetch: (async (url, init) => {
+          if (String(url).endsWith('/v1/knowledge/ontology')) {
+            return new Response(JSON.stringify(mockSchema), { status: 200 });
+          }
+          const body = JSON.parse(String(init?.body ?? '{}')) as { typeIds?: string[] };
+          seenSearchTypes = body.typeIds ?? [];
+          return new Response(JSON.stringify({ query: 'orgs', spaceId: null, results: [] }), { status: 200 });
+        }) as typeof fetch,
+      });
+      const ontSchema = await geo.ontology();
+      expect(ontSchema.subtypeEdges?.length).toBe(2);
+      await geo.search({
+        query: 'orgs',
+        typeIds: [orgId, companyId, nonprofitId, companyId],
+      });
+      expect(seenSearchTypes).toEqual([companyId, nonprofitId, orgId]);
+
+      // Verify 503 `ResourceExhausted` on typed multi-shard search self-heals to untyped retry
+      // and NEVER trips `authBreaker` even across 5 consecutive typed 503s!
+      const breaker = new CircuitBreaker({ failureThreshold: 4, cooldownMs: 60_000 });
+      let searchCalls = 0;
+      for (let i = 0; i < 5; i++) {
+        const retriedHits = await queryRelaySemanticSearch({
+          query: 'Leading AI research companies',
+          mode: 'hybrid',
+          spaceIds: ['188e877b939f4e0aa7b3575ff8e7235d'],
+          typeId: companyId,
+          relayToken: 'test-token',
+          authBreaker: breaker,
+          fetchImpl: (async (_url, init) => {
+            searchCalls++;
+            const parsed = JSON.parse(String(init?.body ?? '{}')) as { typeId?: string };
+            if (parsed.typeId) {
+              return new Response(JSON.stringify({ error: { category: 'ResourceExhausted' } }), { status: 503 });
+            }
+            return new Response(
+              JSON.stringify({
+                results: [
+                  {
+                    id: 'aaaa1111222243338444555566667777',
+                    spaceId: '188e877b939f4e0aa7b3575ff8e7235d',
+                    name: 'Anthropic',
+                    typeIds: [companyId],
+                    typeNames: ['Company'],
+                    score: 0.032,
+                  },
+                ],
+              }),
+              { status: 200 }
+            );
+          }) as typeof fetch,
+        });
+        expect(retriedHits[0]?.name).toBe('Anthropic');
+      }
+      expect(searchCalls).toBe(10);
+      expect(breaker.state).toBe('closed');
+    } finally {
+      setCachedLiveOntologyGraphForTests(null);
+    }
+  });
+});

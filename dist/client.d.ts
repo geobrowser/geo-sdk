@@ -4,7 +4,7 @@
  * Defaults to `https://relay.geobrowser.io` and allows developers to point to any Relay
  * instance (staging, localhost, self-hosted community Relay, or a same-origin browser proxy).
  */
-import type { GeoAgentCapsResponse, GeoAgentDeviceExchange, GeoAgentDeviceStart, GeoApiKeyCreated, GeoApiKeyCreateInput, GeoApiKeySummary, GeoAuthSession, GeoBillingBalance, GeoBillingReceiptsResponse, GeoBillingUsage, GeoBranch, GeoBranchEditResult, GeoBranchSaveResult, GeoChangeRequest, GeoChangeRequestComment, GeoClientOptions, GeoDiffResult, GeoEntitiesBatchResponse, GeoEntitiesCrossSpaceBatchInput, GeoEntitiesCrossSpaceBatchResponse, GeoEntityCard, GeoGeoqlQueryInput, GeoGeoqlQueryResponse, GeoGqlQueryInput, GeoGqlQueryRefusal, GeoGqlQueryResponse, GeoGqlQuerySuccess, GeoGraphEditV1, GeoMediaPresignInput, GeoMediaPresignResult, GeoMediaUploadInput, GeoMediaUploadResult, GeoObjectFinalizeResult, GeoObjectUploadGrant, GeoPublicSpacesResponse, GeoRequestOptions, GeoRow, GeoRowsPage, GeoRowsQueryInput, GeoSearchInput, GeoSearchResponse, GeoSetAgentCapInput, GeoSetAgentCapResponse, GeoSpaceAccess, GeoSpaceEditSubmitInput, GeoSpaceEditSubmitResult, GeoSpaceSchema, GeoSubscribeEvent, GeoSubscribeInput, GeoVersionItem, GeoWebhookCreated, GeoWebhookCreateInput, GeoWebhookSummary, GeoWebhookTestResult, GeoWorkspacesResponse, GeoX402Challenge, GeoX402TopUpResult } from './types';
+import type { GeoAgentCapsResponse, GeoAgentDeviceExchange, GeoAgentDeviceStart, GeoApiKeyCreated, GeoApiKeyCreateInput, GeoApiKeySummary, GeoAuthSession, GeoBillingBalance, GeoBillingReceiptsResponse, GeoBillingUsage, GeoBranch, GeoBranchEditResult, GeoBranchSaveResult, GeoChangeRequest, GeoChangeRequestComment, GeoClientOptions, GeoDiffResult, GeoEntitiesBatchResponse, GeoEntitiesCrossSpaceBatchInput, GeoEntitiesCrossSpaceBatchResponse, GeoEntityCard, GeoGeoqlQueryInput, GeoGeoqlQueryResponse, GeoGqlQueryInput, GeoGqlQueryRefusal, GeoGqlQueryResponse, GeoGqlQuerySuccess, GeoGraphEditV1, GeoMediaPresignInput, GeoMediaPresignResult, GeoMediaUploadInput, GeoMediaUploadResult, GeoObjectFinalizeResult, GeoObjectUploadGrant, GeoOntologySchema, GeoPublicSpacesResponse, GeoRequestOptions, GeoRow, GeoRowsPage, GeoRowsQueryInput, GeoSearchInput, GeoSearchResponse, GeoSetAgentCapInput, GeoSetAgentCapResponse, GeoSpaceAccess, GeoSpaceEditSubmitInput, GeoSpaceEditSubmitResult, GeoSpaceSchema, GeoSubscribeEvent, GeoSubscribeInput, GeoVersionItem, GeoWebhookCreated, GeoWebhookCreateInput, GeoWebhookSummary, GeoWebhookTestResult, GeoWorkspacesResponse, GeoX402Challenge, GeoX402TopUpResult } from './types';
 export declare class GeoRelayError extends Error {
     readonly status: number;
     readonly code: string;
@@ -69,6 +69,8 @@ export interface GeoClient {
             versions: readonly GeoVersionItem[];
         }>;
     };
+    /** Canonical Geo Ontology schema (`GET /v1/knowledge/ontology`, including 534+ Types & `subtypeOf` DAG). */
+    ontology(options?: GeoRequestOptions): Promise<GeoOntologySchema>;
     queryGql(input: GeoGqlQueryInput, options?: GeoRequestOptions): Promise<GeoGqlQueryResponse>;
     queryGeoql(input: GeoGeoqlQueryInput, options?: GeoRequestOptions): Promise<GeoGeoqlQueryResponse>;
     /** Async generator paginating through all rows of a `queryGql` query via `nextCursor`. */

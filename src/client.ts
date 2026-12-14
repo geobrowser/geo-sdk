@@ -43,6 +43,7 @@ import type {
   GeoMediaUploadResult,
   GeoObjectFinalizeResult,
   GeoObjectUploadGrant,
+  GeoOntologySchema,
   GeoPublicSpacesResponse,
   GeoRateLimitInfo,
   GeoRequestOptions,
@@ -282,6 +283,8 @@ export interface GeoClient {
     ): Promise<{ versions: readonly GeoVersionItem[] }>;
   };
 
+  /** Canonical Geo Ontology schema (`GET /v1/knowledge/ontology`, including 534+ Types & `subtypeOf` DAG). */
+  ontology(options?: GeoRequestOptions): Promise<GeoOntologySchema>;
   queryGql(input: GeoGqlQueryInput, options?: GeoRequestOptions): Promise<GeoGqlQueryResponse>;
   queryGeoql(
     input: GeoGeoqlQueryInput,
@@ -734,6 +737,10 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
       },
     },
 
+    ontology(options) {
+      return requestJson<GeoOntologySchema>('/v1/knowledge/ontology', { options });
+    },
+
     queryGql(input, options) {
       const spaceIds = input.spaceIds?.length
         ? input.spaceIds.map(id => normalizeHexId(id, 'spaceId'))
@@ -861,8 +868,26 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
     },
 
     search(input, options) {
+      const normalizedSpaces = input.spaceIds?.length
+        ? input.spaceIds.map(id => normalizeHexId(id, 'spaceId'))
+        : undefined;
+      const normalizedTypes = input.typeIds?.length
+        ? [...new Set(input.typeIds.map(id => normalizeHexId(id, 'typeId')))].sort()
+        : undefined;
+      const primaryTypeId = input.typeId
+        ? normalizeHexId(input.typeId, 'typeId')
+        : normalizedTypes?.[0];
       const usePost = Boolean(
-        input.embedding?.length ||
+        normalizedSpaces?.length ||
+          normalizedTypes?.length ||
+          input.hydrate !== undefined ||
+          input.prefix !== undefined ||
+          input.fuzzy !== undefined ||
+          input.tiePrior !== undefined ||
+          input.nameOnly !== undefined ||
+          input.rerank !== undefined ||
+          input.embedding?.length ||
+          input.mode === 'auto' ||
           input.mode === 'vector' ||
           input.mode === 'hybrid' ||
           input.propertyId ||
@@ -874,9 +899,19 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
           body: {
             ...(input.query ? { query: input.query } : {}),
             ...(input.spaceId ? { spaceId: normalizeHexId(input.spaceId, 'spaceId') } : {}),
-            ...(input.typeId ? { typeId: normalizeHexId(input.typeId, 'typeId') } : {}),
+            ...(normalizedSpaces ? { spaceIds: normalizedSpaces } : {}),
+            ...(primaryTypeId ? { typeId: primaryTypeId } : {}),
+            ...(normalizedTypes ? { typeIds: normalizedTypes } : {}),
             ...(input.limit !== undefined ? { limit: input.limit } : {}),
-            ...(input.mode ? { mode: input.mode } : {}),
+            ...(input.mode ? { mode: input.mode === 'auto' ? 'hybrid' : input.mode } : {}),
+            ...(input.hydrate !== undefined
+              ? { hydrate: input.hydrate === true ? 'card' : input.hydrate === false ? 'none' : input.hydrate }
+              : {}),
+            ...(input.prefix !== undefined ? { prefix: input.prefix } : {}),
+            ...(input.fuzzy !== undefined ? { fuzzy: input.fuzzy } : {}),
+            ...(input.tiePrior !== undefined ? { tiePrior: input.tiePrior } : {}),
+            ...(input.nameOnly !== undefined ? { nameOnly: input.nameOnly } : {}),
+            ...(input.rerank !== undefined ? { rerank: input.rerank } : {}),
             ...(input.propertyId ? { propertyId: normalizeHexId(input.propertyId, 'propertyId') } : {}),
             ...(input.embeddingSpaceId ? { embeddingSpaceId: input.embeddingSpaceId } : {}),
             ...(input.embedding ? { embedding: input.embedding } : {}),
@@ -890,7 +925,7 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
         query: {
           query: input.query,
           space: input.spaceId ? normalizeHexId(input.spaceId, 'spaceId') : undefined,
-          typeId: input.typeId ? normalizeHexId(input.typeId, 'typeId') : undefined,
+          typeId: primaryTypeId,
           mode: input.mode,
           limit: input.limit,
         },

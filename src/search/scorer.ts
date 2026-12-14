@@ -1,0 +1,307 @@
+/**
+ * Principled Score Calibration, Multi-Modal Convex Fusion, Type-Aware MMR, and Plan 11 Filtering.
+ *
+ * Fixes the `matchedLegs` double-counting bug:
+ *   When a Relay `hybrid` hit matched both lexical and vector legs (`matchedLegs === 3`) without
+ *   per-leg `lexicalScore` / `vectorScore`, `splitHybridWaveContribution` partitions the fused
+ *   DBSF energy cleanly across `(denseShare, lexicalShare)` and awards a bounded multi-modal
+ *   agreement bonus (`+0.18 * waveContrib`) rather than adding `100%` of `waveContrib` into both
+ *   channels.
+ */
+
+import { isValidHexId, normalizeHexId } from '../identity';
+import { foldDiacritics, normalizePhrase, tokenize } from './lexicon';
+import { isSubtypeOrSame, type LiveOntologyGraph } from './ontology';
+import type { SearchExecutionPlan } from './plan-ir';
+
+/** Root spaces whose entire subtrees carry `Should Index = false` (Datasets bulk dumps + Geo internal). */
+export const DATASETS_ROOT_SPACE_ID = '35f4844f239341898c73a73037046c5d';
+export const GEO_INTERNAL_ROOT_SPACE_ID = 'a19c345a0c30414393474a150e415e46';
+
+/**
+ * Plan 11 canonical `Should index = false` auxiliary/filing/recall/observation Types
+ * plus Geo UI Block & media attachment primitives excluded from general search hits.
+ */
+export const EXCLUDED_INTERNAL_TYPE_IDS: ReadonlySet<string> = new Set([
+  '9a202f0125b54498b97e9bc13bdd02ad', // BenchmarkResult
+  'ee83f9310a094f4daf7c7444f7bda7b7', // Campground
+  'f3a5da06eb8244378b968c957d674456', // CountryYear
+  '9d282e0d2b7e4897b5b69464ba99c595', // DeviceRecall
+  '17b467235f8449a6a3743b3f5ae9281d', // EducationRecord
+  '5b922cac86964656acbc5c0af305332e', // Employment
+  'add0a0831d4b4835853c73a16b5917db', // FederalAward
+  'c424acff660b47e7924e52ce845fb099', // FinancialFiling
+  '84a9bba17eee496e9b658fc5c4f63d03', // GeneticVariant
+  'ff0e6d6745494fcdb5d9d66048a46559', // HousingMarketIndex
+  'a14e9a1a618a4be9af093f28b6ab1eb5', // InstitutionalHolding
+  'ccb15c1f393e49ca88c7363f9f79379b', // JudicialDisclosure
+  'ee3236cf62c84944b727ae3d8507f352', // LobbyingReport
+  '21e583d0841b4fd8aa1ff253f0201c73', // Navaid
+  'e4bfaacfaa0c42d6b8588e740fbe2555', // Observation
+  '0814b98eec2f4056810b2963092e608f', // OralArgument
+  'b6aaf05186ff4703ae8ef7a0a5508cca', // PlaceYear
+  'cae484c51ac84800b096063509612c5a', // PowerliftingMeet
+  '64a9cf8050cd4f6c9a908ac26d5763a8', // PrivateOffering
+  '8f84d19e534b404c8c2ef9efe97708b0', // RollCallVote
+  '7f03a304fc3241509d9eef786fdc1943', // Runway
+  '3532daed56f2431e954e9995562a9b00', // SecurityAdvisory
+  '0a4af4d491184aa8b90218d270318e38', // StateBill
+  '66b1dec179f4047538c38fe939d3d69d71', // VehicleRecall
+  '78e4d615e5aa4c0fa02b960e92462be5', // WorkTask
+  '9e98a29249b744f39533357990b82703', // Dataset
+  '517a30502f8b415ba77e3d4c49661b70', // BuildingPermitMetric
+  'de41545d12a64e2e9a45f97e8c92b07d', // FashionLabel (deprecated)
+  '85c04dff3f7349468949fb85e7f76733', // GardenPlant (deprecated)
+  '2357b017609e4d1da056c2a034572110', // TherapeuticModality (deprecated)
+  'ad2dd9790a25408da2c6e1805c5c750b', // SportLeague (deprecated)
+  '9fabb3f9d60f44d0aa6a7d39b785f336', // EmbeddingSpace
+  'e9d7f90ae08543d096c1f1085e733b0a', // EmbeddingRecipe
+  'ba4e41460010499da0a3caaa7f579d0e', // Image
+  'd7a4817c9795405b93e212df759c43f8', // Video
+  'b80d8ed434b540eb984a0fe5960fdc4b', // Audio
+  '6d7f45238d3942fb8da834e1a8384fbd', // File
+  '76474f2f00894e77a0410b39fb17d0bf', // TextBlock
+  '76474d615c0949c1a158c3b8e8583847', // TextBlock (legacy)
+  '9cf7ed054cb34a55aefbf41d6aab3bf5', // DocumentBlock
+  'bb3ffbbfb537401da5e5463879872ec1', // ColumnsBlock
+  'ce7dda11971e4f12b57ef08dcb510094', // EntityEmbedBlock
+  'ae685f247b0740a8b5ddafec4f1f6143', // BookmarkBlock
+  '44baaa507d95455b89d35ffd6f547d5d', // BlockRef
+  '306a88ec196043288cdb77c23de2785a', // Tab
+  '480e3fc267f3499385fbacdf4ddeaa6b', // Page
+  '813ca865db9b486490dec6764febaab3', // Selector
+  'b8803a8665de412bbb357e0c84adf473', // Data block
+  'e822a2a8f6f24903a45b25b5169d4a65', // DataBlock (legacy)
+  'd6f9e3a87f24485c9f15a9573893b89a', // ImageBlock
+  'e7d737c536764c609fa16aa64a8c90ad', // Type
+  '808a04ceb21c4d888ad12e240613e5ca', // Property
+]);
+
+export const EXCLUDED_INTERNAL_TYPE_NAMES: ReadonlySet<string> = new Set([
+  'image', 'video', 'audio', 'file', 'textblock', 'datablock', 'data block', 'imageblock',
+  'documentblock', 'columnsblock', 'entityembedblock', 'bookmarkblock', 'blockref', 'block',
+  'space', 'tab', 'page', 'observation', 'countryyear', 'placeyear', 'financialfiling',
+  'lobbyingreport', 'rollcallvote', 'type', 'property', 'dataset', 'embedding space', 'embedding recipe',
+]);
+
+/**
+ * Distribution-Based Score Fusion (DBSF) normalization: maps raw retrieval scores into `[0, 1]`
+ * using `mean +/- 3 * stddev`, preserving true confidence gaps while falling back smoothly to
+ * rank decay (`12 / (12 + rank)`) on degenerate `< 2`-score waves.
+ */
+export function computeDbsfNormalizedScores(rawScores: readonly number[]): number[] {
+  const n = rawScores.length;
+  if (n === 0) return [];
+  const valid: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const s = rawScores[i];
+    if (typeof s === 'number' && Number.isFinite(s) && s > 0) valid.push(s);
+  }
+  if (valid.length < 2) {
+    return rawScores.map((_, rank) => 12 / (12 + rank));
+  }
+  let sum = 0;
+  for (const v of valid) sum += v;
+  const mean = sum / valid.length;
+  let sqDiff = 0;
+  for (const v of valid) {
+    const d = v - mean;
+    sqDiff += d * d;
+  }
+  const std = Math.sqrt(sqDiff / valid.length);
+  if (std <= 1e-6) {
+    return rawScores.map((_, rank) => 12 / (12 + rank));
+  }
+  const lo = mean - 3 * std;
+  const span = 6 * std;
+  return rawScores.map((s, rank) => {
+    if (typeof s !== 'number' || !Number.isFinite(s) || s <= 0) {
+      return 0.5 * (12 / (12 + rank));
+    }
+    return Math.max(0, Math.min(1, (s - lo) / span));
+  });
+}
+
+/**
+ * Intent-adaptive convex combination weights across Graph, Dense Vector, and Lexical BM25 channels.
+ */
+export function getFusionWeightsForPlan(
+  plan: SearchExecutionPlan,
+  hasSpecificQualifier = false
+): { readonly graph: number; readonly dense: number; readonly lexical: number } {
+  if (plan === 'exact_lookup') {
+    return { graph: 0.95, dense: 0.65, lexical: 1.35 };
+  }
+  if (plan === 'structured_graph') {
+    return hasSpecificQualifier
+      ? { graph: 1.4, dense: 1.3, lexical: 0.95 }
+      : { graph: 1.5, dense: 1.1, lexical: 0.95 };
+  }
+  return { graph: 1.15, dense: 1.45, lexical: 0.9 };
+}
+
+/**
+ * Partitions a single Relay search wave's normalized DBSF contribution across `(denseDelta, lexicalDelta)`
+ * without double-counting when `mode === 'hybrid'` and `matchedLegs === 3`.
+ */
+export function splitHybridWaveContribution(opts: {
+  readonly waveContrib: number;
+  readonly mode: 'vector' | 'hybrid' | 'bm25';
+  readonly matchedLegs?: number;
+  readonly hasLexicalScore?: boolean;
+  readonly hasVectorScore?: boolean;
+  readonly weights: { readonly dense: number; readonly lexical: number };
+}): {
+  readonly denseDelta: number;
+  readonly lexicalDelta: number;
+  readonly matchedDense: boolean;
+  readonly matchedLexical: boolean;
+} {
+  const { waveContrib, mode, matchedLegs, hasLexicalScore, hasVectorScore, weights } = opts;
+  if (mode === 'vector') {
+    return { denseDelta: waveContrib, lexicalDelta: 0, matchedDense: true, matchedLexical: false };
+  }
+  if (mode === 'bm25') {
+    return { denseDelta: 0, lexicalDelta: waveContrib, matchedDense: false, matchedLexical: true };
+  }
+
+  const legs = matchedLegs === 1 || matchedLegs === 2 || matchedLegs === 3 ? matchedLegs : undefined;
+  const hitLex = Boolean(hasLexicalScore || (legs !== undefined && (legs & 1) !== 0));
+  const hitVec = Boolean(hasVectorScore || legs === undefined || (legs & 2) !== 0);
+
+  if (hitLex && hitVec) {
+    const denom = Math.max(1e-6, weights.dense + weights.lexical);
+    // Partition energy cleanly across channels + bounded 18% multi-modal agreement lift (never 200%!).
+    const totalWithAgreement = waveContrib * 1.18;
+    return {
+      denseDelta: totalWithAgreement * (weights.dense / denom),
+      lexicalDelta: totalWithAgreement * (weights.lexical / denom),
+      matchedDense: true,
+      matchedLexical: true,
+    };
+  }
+  if (hitLex && !hitVec) {
+    return { denseDelta: 0, lexicalDelta: waveContrib, matchedDense: false, matchedLexical: true };
+  }
+  return { denseDelta: waveContrib, lexicalDelta: 0, matchedDense: true, matchedLexical: false };
+}
+
+/**
+ * Type-aware Maximal Marginal Relevance (MMR) diversifier (`<0.2ms` CPU) for short, ambiguous
+ * untyped lookups (`Apple`, `Chicago`, `Paris`, `Mercury`). Preserves #1 top match and balances
+ * distinct entity types across top slots.
+ */
+export function applyTypeAwareMmr<
+  T extends { readonly score: number; readonly primaryType: string; readonly title: string }
+>(items: readonly T[], limit: number, lambda = 0.72): T[] {
+  if (items.length <= 2) return items.slice(0, limit);
+  const pool = items.slice(0, Math.min(items.length, Math.max(limit * 2, 16)));
+  const maxS = Math.max(...pool.map(x => x.score));
+  const minS = Math.min(...pool.map(x => x.score));
+  const span = Math.max(1e-6, maxS - minS);
+  const normScore = (s: number) => (maxS > 0 ? Math.max(0, s) / maxS : (s - minS) / span);
+  const tokCache = pool.map(x => new Set(tokenize(x.title)));
+
+  const selectedIdx: number[] = [0];
+  const remaining = new Set<number>();
+  for (let i = 1; i < pool.length; i++) remaining.add(i);
+
+  while (selectedIdx.length < Math.min(limit, pool.length) && remaining.size > 0) {
+    let bestIdx = -1;
+    let bestMmr = -Infinity;
+    for (const idx of remaining) {
+      const cand = pool[idx]!;
+      const rel = normScore(cand.score);
+      let maxSim = 0;
+      for (const sIdx of selectedIdx) {
+        const chosen = pool[sIdx]!;
+        const sameType = cand.primaryType && chosen.primaryType && cand.primaryType === chosen.primaryType ? 0.5 : 0;
+        const a = tokCache[idx]!;
+        const b = tokCache[sIdx]!;
+        let inter = 0;
+        for (const t of a) if (b.has(t)) inter++;
+        const union = a.size + b.size - inter;
+        const jaccard = union > 0 ? inter / union : 0;
+        const sim = sameType + 0.5 * jaccard;
+        if (sim > maxSim) maxSim = sim;
+      }
+      const mmr = lambda * rel - (1 - lambda) * maxSim;
+      if (mmr > bestMmr) {
+        bestMmr = mmr;
+        bestIdx = idx;
+      }
+    }
+    if (bestIdx < 0) break;
+    selectedIdx.push(bestIdx);
+    remaining.delete(bestIdx);
+  }
+  return selectedIdx.map(i => pool[i]!);
+}
+
+export function canonicalTitleKey(raw: string): string {
+  return foldDiacritics(raw)
+    .toLowerCase()
+    .replace(/\s*\([^)]*\)\s*$/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+export function extractParentheticalAliasKey(raw: string): string | null {
+  const m = /\(([^)]{3,60})\)\s*$/.exec(raw.trim());
+  if (!m?.[1]) return null;
+  const inner = m[1].trim();
+  if (/^(?:film|movie|book|novel|band|song|album|city|restaurant|company|tv series|\d{4})$/i.test(inner)) {
+    return null;
+  }
+  const key = canonicalTitleKey(inner);
+  return key.length >= 3 ? key : null;
+}
+
+/**
+ * Selects a co-type-coherent pair of compare anchors (`"Inception vs Interstellar"`) so two entities
+ * sharing a Type or `Subtype of` lineage (`Film + Film`) beat accidental homonyms (`Company + Film`).
+ */
+export function selectCoherentComparePair<
+  T extends {
+    readonly name: string;
+    readonly score: number;
+    readonly typeIds: readonly string[];
+  },
+>(
+  items: readonly T[],
+  anchorNorms: readonly [string, string],
+  liveGraph: LiveOntologyGraph | null = null
+): [number, number] | null {
+  if (items.length < 2) return null;
+  const [a0, a1] = anchorNorms;
+  const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const matchAnchor = (name: string, a: string) => {
+    const n = normalizePhrase(name);
+    return n === a || n.startsWith(`${a} `) || new RegExp(`\\b${escapeRe(a)}\\b`, 'i').test(n);
+  };
+  const cands0 = items.map((e, i) => ({ e, i })).filter(({ e }) => matchAnchor(e.name, a0));
+  const cands1 = items.map((e, i) => ({ e, i })).filter(({ e }) => matchAnchor(e.name, a1));
+  if (cands0.length === 0 || cands1.length === 0) return null;
+
+  let bestPair: [number, number] | null = null;
+  let bestPairScore = -Infinity;
+  for (const p0 of cands0.slice(0, 6)) {
+    for (const p1 of cands1.slice(0, 6)) {
+      if (p0.i === p1.i) continue;
+      const t0 = p0.e.typeIds.filter(isValidHexId).map(id => normalizeHexId(id));
+      const t1 = p1.e.typeIds.filter(isValidHexId).map(id => normalizeHexId(id));
+      const sharesType =
+        t0.length > 0 &&
+        t1.length > 0 &&
+        t0.some(x =>
+          t1.some(y => x === y || isSubtypeOrSame(liveGraph, x, y) || isSubtypeOrSame(liveGraph, y, x))
+        );
+      const pairScore = p0.e.score + p1.e.score + (sharesType ? 180 : 0);
+      if (pairScore > bestPairScore) {
+        bestPairScore = pairScore;
+        bestPair = [p0.i, p1.i];
+      }
+    }
+  }
+  return bestPair;
+}

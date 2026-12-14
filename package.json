@@ -3,6 +3,7 @@
   "version": "2.3.0",
   "description": "Unified Relay-first TypeScript SDK for reading, querying (ISO GQL), branching, and contributing to public and private Geo knowledge spaces.",
   "type": "module",
+  "sideEffects": false,
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
@@ -35,6 +36,11 @@
       "types": "./dist/x402.d.ts",
       "import": "./dist/x402.js",
       "default": "./src/x402.ts"
+    },
+    "./search": {
+      "types": "./dist/search/index.d.ts",
+      "import": "./dist/search/index.js",
+      "default": "./src/search/index.ts"
     }
   },
   "files": [

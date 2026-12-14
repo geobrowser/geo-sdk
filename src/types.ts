@@ -247,6 +247,10 @@ export interface GeoTypeSchema {
   readonly id: string;
   readonly name: string | null;
   readonly description?: string | null;
+  readonly entityCount?: number;
+  readonly relevanceScore?: number;
+  readonly subtypeOf?: readonly string[];
+  readonly shouldIndex?: boolean;
   readonly properties: readonly GeoNamedRef[];
 }
 
@@ -258,11 +262,21 @@ export interface GeoPropertySchema {
   readonly targetTypes: readonly GeoNamedRef[];
 }
 
+export interface GeoOntologySubtypeEdge {
+  readonly subtypeId: string;
+  readonly supertypeId: string;
+}
+
 export interface GeoSpaceSchema {
   readonly spaceId: string;
   readonly gqlHint?: string;
   readonly types: readonly GeoTypeSchema[];
   readonly properties: readonly GeoPropertySchema[];
+}
+
+export interface GeoOntologySchema extends GeoSpaceSchema {
+  readonly subtypeEdges?: readonly GeoOntologySubtypeEdge[];
+  readonly nonIndexedTypeIds?: readonly string[];
 }
 
 export interface GeoPublicSpaceSummary {
@@ -457,16 +471,26 @@ export interface GeoEntitiesCrossSpaceBatchResponse {
   readonly entities: readonly GeoEntityCard[];
 }
 
-export type GeoSearchMode = 'bm25' | 'typeahead' | 'exact' | 'vector' | 'hybrid';
+export type GeoSearchMode = 'auto' | 'bm25' | 'typeahead' | 'exact' | 'vector' | 'hybrid';
 export type GeoSearchMetric = 'cosine' | 'l2' | 'inner_product';
 export type GeoSearchFusion = 'rrf' | 'linear';
+export type GeoSearchHydrate = 'none' | 'basic' | 'card';
+export type GeoSearchRerankMode = 'auto' | 'off' | 'always';
 
 export interface GeoSearchInput {
   readonly query?: string;
   readonly spaceId?: string;
+  readonly spaceIds?: readonly string[];
   readonly typeId?: string;
+  readonly typeIds?: readonly string[];
   readonly limit?: number;
   readonly mode?: GeoSearchMode;
+  readonly hydrate?: boolean | GeoSearchHydrate;
+  readonly prefix?: boolean;
+  readonly fuzzy?: boolean;
+  readonly tiePrior?: boolean;
+  readonly nameOnly?: boolean;
+  readonly rerank?: GeoSearchRerankMode;
   readonly propertyId?: string;
   readonly embeddingSpaceId?: string;
   readonly embedding?: readonly number[];
@@ -506,13 +530,31 @@ export interface GeoSearchHit {
   readonly spaceId: string | null;
   readonly spaceName?: string;
   readonly score: number;
+  readonly ordinal?: number | null;
+  /** Retrieval leg bitmask: `1 = lexical`, `2 = vector`, `3 = both lexical & vector`. */
+  readonly matchedLegs?: number | null;
+  readonly lexicalScore?: number;
+  readonly vectorScore?: number;
+  readonly rerankScore?: number;
   readonly snippet: string | null;
+  readonly name?: string | null;
+  readonly description?: string | null;
+  readonly imageUrl?: string | null;
+  readonly imageFocalX?: number | null;
+  readonly imageFocalY?: number | null;
+  readonly typeIds?: readonly string[];
+  readonly typeNames?: readonly string[];
+  readonly badges?: readonly string[];
+  readonly popularity?: number;
+  readonly statementCount?: number;
 }
 
 export interface GeoSearchResponse {
   readonly query: string;
   readonly spaceId: string | null;
   readonly results: readonly GeoSearchHit[];
+  readonly total?: number;
+  readonly hint?: string;
 }
 
 export type GeoEditValueType =

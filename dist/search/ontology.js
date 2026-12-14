@@ -1,0 +1,756 @@
+/**
+ * Schema-driven Dynamic Ontology Index (`OntologySeed -> DynamicOntologyIndex`).
+ *
+ * Platform-neutral: takes a pure `OntologySeed` (derivable from Space schemas, Relay `/spaces`,
+ * or Geo Browser's `DefinitionRegistry`) with zero UI/renderer coupling.
+ */
+import { isValidHexId, normalizeHexId, ONTOLOGY_SPACE_ID, SYS } from '../identity';
+import { HEAD_NOUN_SYNONYMS, NON_PLACE_MODIFIER_WORDS, normalizePhrase, splitCamelCase, stemEnglishWord } from './lexicon';
+import { SingleflightGroup } from './state-machines';
+const DEFAULT_PRIORITY_APPS = [
+    'travel', 'places', 'dining', 'cooking', 'people', 'music', 'film', 'books',
+    'art', 'fashion', 'ai', 'science', 'architecture', 'sports', 'history', 'video-games', 'companies',
+];
+function safeNormHex(raw) {
+    if (!raw || !isValidHexId(raw))
+        return null;
+    return normalizeHexId(raw);
+}
+/**
+ * Compiles a pure `OntologySeed` into an indexed `DynamicOntologyIndex` with domain-affinity
+ * primary Space ranking and per-Type authority property inference.
+ */
+export function buildDynamicOntologyIndex(seed) {
+    const typeMeta = new Map();
+    const ensureType = (rawId, name, label) => {
+        const id = safeNormHex(rawId);
+        if (!id)
+            return null;
+        let entry = typeMeta.get(id);
+        const human = label || splitCamelCase(name);
+        if (!entry) {
+            entry = {
+                id,
+                name,
+                label: human,
+                phrases: new Set(),
+                appScores: new Map(),
+                appSpaces: new Map(),
+                orderPropCounts: new Map(),
+            };
+            typeMeta.set(id, entry);
+        }
+        const normName = normalizePhrase(splitCamelCase(name));
+        if (normName)
+            entry.phrases.add(normName);
+        const normLabel = normalizePhrase(human);
+        if (normLabel)
+            entry.phrases.add(normLabel);
+        const compact = name.toLowerCase().replace(/[^a-z0-9]/g, '');
+        const syns = HEAD_NOUN_SYNONYMS[compact];
+        if (syns) {
+            for (const s of syns) {
+                const ns = normalizePhrase(s);
+                if (ns)
+                    entry.phrases.add(ns);
+            }
+        }
+        return entry;
+    };
+    for (const t of seed.types) {
+        ensureType(t.id, t.name, t.label);
+    }
+    const catalogEntries = [];
+    const appMap = new Map();
+    for (const app of seed.apps) {
+        appMap.set(app.id, app);
+        const spaces = [...new Set(app.spaces.map(safeNormHex).filter((x) => x !== null))];
+        if (spaces[0]) {
+            catalogEntries.push(`${app.label}:${spaces[0]}`);
+        }
+        const appLabelNorm = normalizePhrase(app.label);
+        const appIdNorm = normalizePhrase(app.id);
+        const appLabelWords = new Set([...appLabelNorm.split(/\s+/), ...appIdNorm.split(/\s+/)].filter(Boolean));
+        for (const ref of app.typeRefs) {
+            const entry = ref.name
+                ? ensureType(ref.typeId, ref.name, ref.label)
+                : typeMeta.get(safeNormHex(ref.typeId) ?? '') ?? null;
+            if (!entry)
+                continue;
+            let bonus = 0;
+            if (!entry.appScores.has(app.id)) {
+                for (const p of entry.phrases) {
+                    if (p === appLabelNorm ||
+                        p === appIdNorm ||
+                        (p.length >= 3 && appLabelWords.has(p)) ||
+                        (p.length >= 5 && [...appLabelWords].some(aw => aw.length >= 5 && aw.slice(0, 5) === p.slice(0, 5)))) {
+                        bonus = 80;
+                        break;
+                    }
+                }
+            }
+            entry.appScores.set(app.id, (entry.appScores.get(app.id) ?? 0) + ref.weight + bonus);
+            if (spaces.length > 0 && !entry.appSpaces.has(app.id)) {
+                entry.appSpaces.set(app.id, spaces);
+            }
+            for (const op of ref.authorityOrderPropIds ?? []) {
+                const pid = safeNormHex(op);
+                if (pid) {
+                    entry.orderPropCounts.set(pid, (entry.orderPropCounts.get(pid) ?? 0) + 1);
+                }
+            }
+        }
+    }
+    const wikiViewsProp = safeNormHex(seed.propIds.wikipediaViews);
+    const typesById = new Map();
+    const typesByPhrase = new Map();
+    for (const raw of typeMeta.values()) {
+        const rankedApps = [...raw.appScores.entries()].sort((a, b) => b[1] - a[1]);
+        const bestAppScore = rankedApps[0]?.[1] ?? 0;
+        const appIds = rankedApps.map(([aid]) => aid);
+        const primaryAppIds = rankedApps.length <= 4
+            ? appIds
+            : rankedApps
+                .filter(([, sc], idx) => idx === 0 || (sc >= Math.max(20, bestAppScore * 0.3) && idx < 4))
+                .map(([aid]) => aid);
+        const collectBreadthFirstSpaces = (aids) => {
+            const out = [];
+            const seen = new Set();
+            for (const aid of aids) {
+                const home0 = raw.appSpaces.get(aid)?.[0];
+                if (home0 && !seen.has(home0)) {
+                    seen.add(home0);
+                    out.push(home0);
+                }
+            }
+            for (const aid of aids) {
+                for (const sid of (raw.appSpaces.get(aid) ?? []).slice(1)) {
+                    if (!seen.has(sid)) {
+                        seen.add(sid);
+                        out.push(sid);
+                    }
+                }
+            }
+            return out;
+        };
+        const spaceIds = collectBreadthFirstSpaces(appIds);
+        const primarySpaceIds = collectBreadthFirstSpaces(primaryAppIds);
+        let authorityPropId = wikiViewsProp;
+        if (raw.orderPropCounts.size > 0) {
+            const sortedOrders = [...raw.orderPropCounts.entries()].sort((a, b) => b[1] - a[1]);
+            authorityPropId = sortedOrders[0][0];
+        }
+        const item = {
+            id: raw.id,
+            name: raw.name,
+            label: raw.label,
+            phrases: [...raw.phrases],
+            spaceIds,
+            appIds,
+            primarySpaceIds: primarySpaceIds.length > 0 ? primarySpaceIds : spaceIds.slice(0, 3),
+            primaryAppIds: primaryAppIds.length > 0 ? primaryAppIds : appIds.slice(0, 3),
+            authorityPropId,
+        };
+        typesById.set(item.id, item);
+        for (const phrase of item.phrases) {
+            const list = typesByPhrase.get(phrase);
+            if (list)
+                list.push(item);
+            else
+                typesByPhrase.set(phrase, [item]);
+        }
+    }
+    const hubSpaces = [];
+    const seenHub = new Set();
+    const priorityOrder = seed.priorityAppOrder ?? DEFAULT_PRIORITY_APPS;
+    for (const slug of priorityOrder) {
+        const app = appMap.get(slug);
+        if (!app)
+            continue;
+        const sids = app.spaces.map(safeNormHex).filter((x) => x !== null);
+        for (const sid of sids.slice(0, 2)) {
+            if (!seenHub.has(sid) && hubSpaces.length < 30) {
+                seenHub.add(sid);
+                hubSpaces.push(sid);
+            }
+        }
+    }
+    const p = seed.propIds;
+    return {
+        typesById,
+        typesByPhrase,
+        propIds: {
+            locatedIn: safeNormHex(p.locatedIn),
+            location: safeNormHex(p.location),
+            country: safeNormHex(p.country),
+            city: safeNormHex(p.city),
+            headquarters: safeNormHex(p.headquarters),
+            countryOfOrigin: safeNormHex(p.countryOfOrigin),
+            streetAddress: safeNormHex(p.streetAddress),
+            genre: safeNormHex(p.genre),
+            genres: safeNormHex(p.genres),
+            cuisine: safeNormHex(p.cuisine),
+            artMovement: safeNormHex(p.artMovement),
+            author: safeNormHex(p.author),
+            authors: safeNormHex(p.authors),
+            director: safeNormHex(p.director),
+            performer: safeNormHex(p.performer),
+            creator: safeNormHex(p.creator),
+            wikipediaViews: wikiViewsProp,
+            averageRating: safeNormHex(p.averageRating),
+            michelinStars: safeNormHex(p.michelinStars),
+            bestFor: safeNormHex(p.bestFor),
+            bestSeason: safeNormHex(p.bestSeason),
+            year: safeNormHex(p.year),
+            publicationDate: safeNormHex(p.publicationDate),
+            sport: safeNormHex(p.sport),
+            architecturalStyle: safeNormHex(p.architecturalStyle),
+            priceTier: safeNormHex(p.priceTier),
+            developer: safeNormHex(p.developer),
+        },
+        canonicalHubSpaces: hubSpaces,
+        spaceCatalogPrompt: catalogEntries.slice(0, 48).join(', '),
+    };
+}
+/**
+ * Schema-driven resolution of creator relation property IDs (`director`, `author`, `performer`,
+ * `developer`, `creator`) from `(creatorVerb, targetType, ontology)`.
+ * Single owner replacing scattered regex switches.
+ */
+export function resolveCreatorEdgeIds(opts) {
+    const P = opts.ontology.propIds;
+    const typeName = (opts.targetType?.name || '').toLowerCase();
+    const candidates = (() => {
+        if (opts.creatorVerb === 'painted' || /artwork|painting|sculpture/.test(typeName)) {
+            return [P.creator, P.author];
+        }
+        if (opts.creatorVerb === 'directed' || /film|movie|tvseries|show/.test(typeName)) {
+            return [P.director, P.creator];
+        }
+        if (opts.creatorVerb === 'written' || /book|novel|article|poem/.test(typeName)) {
+            return [P.author, P.authors, P.creator];
+        }
+        if (opts.creatorVerb === 'composed' || /album|song|music/.test(typeName)) {
+            return [P.performer, P.creator];
+        }
+        if (/videogame|boardgame|software|aimodel/.test(typeName)) {
+            return [P.developer, P.creator];
+        }
+        return [P.creator, P.author, P.authors, P.director, P.performer, P.developer];
+    })();
+    return [...new Set(candidates.filter((x) => Boolean(x)))];
+}
+// ─── Unified Live Ontology Taxonomy & Property DAG (`Ontology` Space `666b6cf3...`) ───
+export const LIVE_ONTOLOGY_SPACE_ID = ONTOLOGY_SPACE_ID;
+export const ONTOLOGY_TYPE_ENTITY_ID = 'e7d737c536764c609fa16aa64a8c90ad';
+export const ONTOLOGY_PROPERTY_ENTITY_ID = '808a04ceb21c4d888ad12e240613e5ca';
+/** Canonical live Ontology `"Subtype of"` property UUID (1,113+ edges in Ontology Space). */
+export const SUBTYPE_OF_PROPERTY_ID = '6a4f07e509ea42e89b297bf421caea6f';
+/** Canonical live Ontology `"Target types"` property UUID. */
+export const TARGET_TYPES_PROPERTY_ID = '9eea393f17dd4971a62ea603e8bfec20';
+/** Canonical live Ontology `"Should Index"` property UUID (`false` marks internal/non-indexed Types). */
+export const SHOULD_INDEX_PROPERTY_ID = '7aec2d9bdf1e4c159e6b40aeea35da3b';
+const ONTOLOGY_GRAPH_TTL_MS = 30 * 60_000;
+let cachedOntologyGraph = null;
+const ontologyWarmSingleflight = new SingleflightGroup();
+/** Pure constructor for `LiveOntologyGraph` (0 I/O, 100% deterministic & unit-testable). */
+export function buildLiveOntologyGraph(opts) {
+    const typeNameById = new Map();
+    const phraseMap = new Map();
+    const registerPhrase = (phrase, tid) => {
+        const clean = normalizePhrase(phrase);
+        if (!clean)
+            return;
+        let set = phraseMap.get(clean);
+        if (!set) {
+            set = new Set();
+            phraseMap.set(clean, set);
+        }
+        set.add(tid);
+        const stemmed = clean.split(/\s+/).map(stemEnglishWord).join(' ');
+        if (stemmed && stemmed !== clean) {
+            let sset = phraseMap.get(stemmed);
+            if (!sset) {
+                sset = new Set();
+                phraseMap.set(stemmed, sset);
+            }
+            sset.add(tid);
+        }
+    };
+    for (const t of opts.types) {
+        const id = safeNormHex(t.id);
+        const name = t.name.trim();
+        if (!id || !name)
+            continue;
+        typeNameById.set(id, name);
+        registerPhrase(name, id);
+        const split = splitCamelCase(name);
+        if (split && split.toLowerCase() !== name.toLowerCase()) {
+            registerPhrase(split, id);
+        }
+    }
+    const directSub = new Map();
+    const directSup = new Map();
+    for (const edge of opts.subtypeEdges) {
+        const sub = safeNormHex(edge.subtypeId);
+        const sup = safeNormHex(edge.supertypeId);
+        if (!sub || !sup || sub === sup)
+            continue;
+        let subs = directSub.get(sup);
+        if (!subs) {
+            subs = new Set();
+            directSub.set(sup, subs);
+        }
+        subs.add(sub);
+        let sups = directSup.get(sub);
+        if (!sups) {
+            sups = new Set();
+            directSup.set(sub, sups);
+        }
+        sups.add(sup);
+    }
+    const allNodeIds = new Set([...typeNameById.keys(), ...directSub.keys(), ...directSup.keys()]);
+    const bfsClosure = (start, adj, cap) => {
+        const visited = new Set([start]);
+        const queue = [start];
+        while (queue.length > 0 && visited.size < cap) {
+            const cur = queue.shift();
+            const nexts = adj.get(cur);
+            if (!nexts)
+                continue;
+            for (const nx of nexts) {
+                if (!visited.has(nx)) {
+                    visited.add(nx);
+                    queue.push(nx);
+                    if (visited.size >= cap)
+                        break;
+                }
+            }
+        }
+        return [...visited];
+    };
+    const subtypeClosureById = new Map();
+    const supertypeClosureById = new Map();
+    for (const id of allNodeIds) {
+        subtypeClosureById.set(id, bfsClosure(id, directSub, 64));
+        supertypeClosureById.set(id, bfsClosure(id, directSup, 32));
+    }
+    const propIdByNameLower = new Map();
+    for (const p of opts.properties ?? []) {
+        const id = safeNormHex(p.id);
+        const name = p.name.trim().toLowerCase();
+        if (!id || !name)
+            continue;
+        if (!propIdByNameLower.has(name))
+            propIdByNameLower.set(name, id);
+        const norm = normalizePhrase(name);
+        if (norm && !propIdByNameLower.has(norm))
+            propIdByNameLower.set(norm, id);
+    }
+    const nonIndexedTypeIds = new Set();
+    for (const rawId of opts.nonIndexedTypeIds ?? []) {
+        const id = safeNormHex(rawId);
+        if (id)
+            nonIndexedTypeIds.add(id);
+    }
+    return {
+        loadedAt: opts.loadedAt ?? Date.now(),
+        typeNameById,
+        typeIdsByPhrase: new Map([...phraseMap.entries()].map(([k, v]) => [k, [...v]])),
+        directSubtypesById: new Map([...directSub.entries()].map(([k, v]) => [k, [...v]])),
+        directSupertypesById: new Map([...directSup.entries()].map(([k, v]) => [k, [...v]])),
+        subtypeClosureById,
+        supertypeClosureById,
+        propIdByNameLower,
+        nonIndexedTypeIds,
+    };
+}
+/** Builds a `LiveOntologyGraph` directly from Relay's `GET /v1/knowledge/ontology` response. */
+export function buildLiveOntologyGraphFromSchema(schema, loadedAt) {
+    const types = [];
+    const subtypeEdges = [...(schema.subtypeEdges ?? [])];
+    const nonIndexed = new Set(schema.nonIndexedTypeIds ?? []);
+    for (const t of schema.types ?? []) {
+        if (t.name)
+            types.push({ id: t.id, name: t.name });
+        if (t.shouldIndex === false)
+            nonIndexed.add(t.id);
+        for (const sup of t.subtypeOf ?? []) {
+            subtypeEdges.push({ subtypeId: t.id, supertypeId: sup });
+        }
+    }
+    const properties = [];
+    for (const p of schema.properties ?? []) {
+        if (p.name)
+            properties.push({ id: p.id, name: p.name });
+    }
+    return buildLiveOntologyGraph({
+        types,
+        subtypeEdges,
+        properties,
+        nonIndexedTypeIds: [...nonIndexed],
+        loadedAt,
+    });
+}
+/** Returns `[typeId, ...transitiveSubtypes]` capped at `max` (default 32 = GeoDB `MAX_TYPE_FILTER`). */
+export function getSubtypeClosure(graph, typeId, max = 32) {
+    const norm = safeNormHex(typeId);
+    if (!norm)
+        return [];
+    if (!graph)
+        return [norm];
+    const closure = graph.subtypeClosureById.get(norm);
+    if (!closure || closure.length === 0)
+        return [norm];
+    return closure.slice(0, max);
+}
+/** Returns transitive supertype ancestors of `typeId` (excluding `typeId` itself). */
+export function getSupertypeAncestors(graph, typeId) {
+    const norm = safeNormHex(typeId);
+    if (!graph || !norm)
+        return [];
+    const closure = graph.supertypeClosureById.get(norm);
+    if (!closure || closure.length <= 1)
+        return [];
+    return closure.slice(1);
+}
+/** True iff `candidateTypeId` equals `targetTypeId` OR is a transitive subtype of `targetTypeId`. */
+export function isSubtypeOrSame(graph, candidateTypeId, targetTypeId) {
+    const cand = safeNormHex(candidateTypeId);
+    const target = safeNormHex(targetTypeId);
+    if (!cand || !target)
+        return false;
+    if (cand === target)
+        return true;
+    if (!graph)
+        return false;
+    const ancestors = graph.supertypeClosureById.get(cand);
+    return Boolean(ancestors && ancestors.includes(target));
+}
+/**
+ * Expands a list of requested Type IDs with their transitive `Subtype of` closures
+ * (deduplicated, capped at `max` <= 32, and sorted ascending for GeoDB's `wire/search.zig:typesAscending` invariant).
+ */
+export function expandTypeIdsWithSubtypes(graph, baseTypeIds, max = 32) {
+    const out = [];
+    const seen = new Set();
+    for (const raw of baseTypeIds) {
+        const id = safeNormHex(raw);
+        if (!id || seen.has(id))
+            continue;
+        seen.add(id);
+        out.push(id);
+        if (out.length >= max)
+            return out.sort();
+    }
+    if (!graph)
+        return out.sort();
+    for (const raw of baseTypeIds) {
+        const norm = safeNormHex(raw);
+        if (!norm)
+            continue;
+        const closure = graph.subtypeClosureById.get(norm);
+        if (!closure)
+            continue;
+        for (const subId of closure) {
+            if (seen.has(subId))
+                continue;
+            seen.add(subId);
+            out.push(subId);
+            if (out.length >= max)
+                return out.sort();
+        }
+    }
+    return out.sort();
+}
+/**
+ * Purely schema-driven wire pushdown selector (`0` hardcoded type names!):
+ *   - Concrete domain types hosted by Space App shelves (`t.appIds.length > 0`, e.g. `Album`,
+ *     `BoardGame`, `HikingTrail`, `Building`, `Film`, `Book`, `Artwork`, `Company`, `Bar`, `Person`)
+ *     push down ONLY `[t.id]` (`len === 1`), avoiding multi-shard `types.len * group_n` fan-out.
+ *   - Abstract / umbrella Ontology supertypes with `0` direct app shelves (`t.appIds.length === 0`,
+ *     e.g. `Organization`, `Place`, `Creative Work`, `Scholarly Work`) expand into their transitive
+ *     `Subtype of` closure (sorted ascending & deduped, capped at `max`).
+ *   - Client-side `isSubtypeOrSame` always evaluates the full 534-Type `Subtype of` DAG in 0ms.
+ */
+export function expandPushdownTypeIds(graph, preferredTypes, max = 16, _ontology) {
+    if (preferredTypes.length === 0)
+        return [];
+    const out = new Set();
+    for (const t of preferredTypes) {
+        const norm = safeNormHex(t.id);
+        if (!norm)
+            continue;
+        out.add(norm);
+        if (graph && t.appIds.length === 0) {
+            for (const subId of expandTypeIdsWithSubtypes(graph, [norm], max)) {
+                out.add(subId);
+                if (out.size >= max)
+                    break;
+            }
+        }
+        if (out.size >= max)
+            break;
+    }
+    return [...out].sort();
+}
+/** Resolves any of the 534+ live Ontology Types by normalized phrase (singular/plural/camelCase). */
+export function resolveLiveOntologyTypesByPhrase(graph, phrase) {
+    if (!graph)
+        return [];
+    const norm = normalizePhrase(phrase);
+    if (!norm)
+        return [];
+    const stemmed = norm.split(/\s+/).map(stemEnglishWord).join(' ');
+    const ids = graph.typeIdsByPhrase.get(norm) ?? graph.typeIdsByPhrase.get(stemmed);
+    if (!ids || ids.length === 0)
+        return [];
+    return ids
+        .map(id => ({ id, name: graph.typeNameById.get(id) ?? '' }))
+        .filter(t => Boolean(t.name));
+}
+/** Looks up a live Ontology Property UUID by lowercase/normalized name (e.g. `"population"`, `"runtime"`). */
+export function lookupOntologyPropertyId(graph, ...candidateNames) {
+    if (!graph)
+        return null;
+    for (const raw of candidateNames) {
+        const low = raw.trim().toLowerCase();
+        const hit = graph.propIdByNameLower.get(low) ?? graph.propIdByNameLower.get(normalizePhrase(low));
+        if (hit)
+            return hit;
+    }
+    return null;
+}
+/**
+ * Reconciles `preferredTypes` against `LiveOntologyGraph` (inheriting subtype spaces & closures for
+ * abstract supertypes like `Organization`) or resolves unbundled Ontology Types from `qualifierTokens`.
+ */
+export function reconcileTypesWithLiveOntology(opts) {
+    const { preferredTypes, qualifierTokens, ontology, liveGraph } = opts;
+    if (!liveGraph)
+        return [...preferredTypes];
+    const buildLiveIndexedType = (first, base) => {
+        const subs = expandTypeIdsWithSubtypes(liveGraph, [first.id], 16);
+        const inheritedSpaces = [
+            ...new Set([
+                ...(base?.primarySpaceIds ?? []),
+                ...subs.flatMap(sid => ontology.typesById.get(sid)?.primarySpaceIds ?? []),
+                ...ontology.canonicalHubSpaces,
+            ]),
+        ].slice(0, 8);
+        return {
+            id: first.id,
+            name: first.name,
+            label: base?.label || first.name,
+            phrases: base?.phrases ?? [normalizePhrase(first.name)],
+            spaceIds: inheritedSpaces,
+            primarySpaceIds: inheritedSpaces.slice(0, 4),
+            appIds: base?.appIds ?? [],
+            primaryAppIds: base?.primaryAppIds ?? [],
+            authorityPropId: base?.authorityPropId ?? ontology.propIds.wikipediaViews,
+        };
+    };
+    if (preferredTypes.length > 0) {
+        return preferredTypes.map(t => {
+            if (liveGraph.typeNameById.has(t.id) && t.primarySpaceIds.length > 0)
+                return t;
+            const liveHit = resolveLiveOntologyTypesByPhrase(liveGraph, t.name)[0];
+            if (!liveHit)
+                return t;
+            return buildLiveIndexedType(liveHit, t);
+        });
+    }
+    for (let n = Math.min(2, qualifierTokens.length); n >= 1; n--) {
+        for (let i = 0; i <= qualifierTokens.length - n; i++) {
+            const phrase = qualifierTokens.slice(i, i + n).join(' ');
+            if (phrase.length < 4 || NON_PLACE_MODIFIER_WORDS.has(phrase.toLowerCase()))
+                continue;
+            const liveHit = resolveLiveOntologyTypesByPhrase(liveGraph, phrase)[0];
+            if (liveHit) {
+                return [ontology.typesById.get(liveHit.id) ?? buildLiveIndexedType(liveHit)];
+            }
+        }
+    }
+    return [];
+}
+/** Synchronous 0ms getter for the hot search path. */
+export function getCachedLiveOntologyGraph() {
+    if (cachedOntologyGraph && Date.now() - cachedOntologyGraph.loadedAt < ONTOLOGY_GRAPH_TTL_MS) {
+        return cachedOntologyGraph;
+    }
+    return null;
+}
+/** Test helper to inject or clear a hermetic `LiveOntologyGraph` without network calls. */
+export function setCachedLiveOntologyGraphForTests(graph) {
+    cachedOntologyGraph = graph;
+}
+async function runPaginatedOntologyGql(opts) {
+    const allRows = [];
+    let cursor = null;
+    for (let page = 0; page < opts.maxPages; page++) {
+        const body = {
+            query: opts.query,
+            spaceIds: [LIVE_ONTOLOGY_SPACE_ID],
+            limit: 250,
+        };
+        if (cursor)
+            body.cursor = cursor;
+        const res = await opts.fetchImpl(`${opts.relayOrigin}/v1/knowledge/query`, {
+            method: 'POST',
+            headers: {
+                'content-type': 'application/json',
+                accept: 'application/json',
+                authorization: `Bearer ${opts.relayToken}`,
+            },
+            body: JSON.stringify(body),
+            signal: AbortSignal.timeout(opts.timeoutMs),
+        });
+        if (!res.ok)
+            break;
+        const data = (await res.json());
+        if (!data.ok || !Array.isArray(data.rows) || data.rows.length === 0)
+            break;
+        allRows.push(...data.rows);
+        if (!data.hasMore || !data.nextCursor)
+            break;
+        cursor = data.nextCursor;
+    }
+    return allRows;
+}
+function extractHexField(val) {
+    if (typeof val === 'string')
+        return safeNormHex(val) ?? '';
+    if (val && typeof val === 'object' && 'id' in val) {
+        return safeNormHex(String(val.id)) ?? '';
+    }
+    return '';
+}
+/**
+ * Warms the live Ontology Taxonomy & Property DAG (`Ontology` Space `666b6cf3...`):
+ *   1. Fast path (1 anonymous HTTP GET): `GET /v1/knowledge/ontology` (`~15ms` cached in Relay RAM,
+ *      zero bearer token required when Relay emits `subtypeEdges` + full 534+ Types).
+ *   2. Automatic fallback: 3 parallel paginated ISO GQL calls when connected to an older Relay node.
+ */
+export async function warmLiveOntologyGraph(opts) {
+    if (!opts?.force) {
+        const existing = getCachedLiveOntologyGraph();
+        if (existing)
+            return existing;
+    }
+    const env = globalThis.process?.env ?? {};
+    if (env.GEO_LIVE_TEST === '0' && !opts?.fetchImpl)
+        return null;
+    const relayOrigin = (opts?.relayOrigin ?? env.GEO_RELAY_ORIGIN ?? 'https://relay.geobrowser.io').replace(/\/+$/, '');
+    const relayToken = (opts?.relayToken ?? env.GEO_RELAY_TOKEN ?? '').trim();
+    const fetchImpl = opts?.fetchImpl ?? fetch;
+    const timeoutMs = opts?.timeoutMs ?? 2_000;
+    return ontologyWarmSingleflight.run(relayOrigin, async () => {
+        // 1. Try 1-RTT anonymous `GET /v1/knowledge/ontology` first
+        try {
+            const headers = { accept: 'application/json' };
+            if (relayToken)
+                headers.authorization = `Bearer ${relayToken}`;
+            const res = await fetchImpl(`${relayOrigin}/v1/knowledge/ontology`, {
+                method: 'GET',
+                headers,
+                signal: AbortSignal.timeout(timeoutMs),
+            });
+            if (res.ok) {
+                const schema = (await res.json());
+                const hasSubtypeDag = (schema.subtypeEdges?.length ?? 0) > 0 ||
+                    Boolean(schema.types?.some(t => (t.subtypeOf?.length ?? 0) > 0));
+                if (hasSubtypeDag && (schema.types?.length ?? 0) > 0) {
+                    const graph = buildLiveOntologyGraphFromSchema(schema);
+                    cachedOntologyGraph = graph;
+                    return graph;
+                }
+            }
+        }
+        catch {
+            // Fall through to GQL fallback
+        }
+        // 2. Fallback to paginated ISO GQL against pre-upgrade Relay servers
+        if (!relayToken)
+            return null;
+        try {
+            const nameProp = SYS.Name;
+            const [typeRows, edgeRows, propRows, nonIndexedRows] = await Promise.all([
+                runPaginatedOntologyGql({
+                    relayOrigin,
+                    relayToken,
+                    query: `MATCH (t:\`${ONTOLOGY_TYPE_ENTITY_ID}\`) RETURN t AS id, t.\`${nameProp}\` AS name LIMIT 250`,
+                    maxPages: 4,
+                    timeoutMs,
+                    fetchImpl,
+                }),
+                runPaginatedOntologyGql({
+                    relayOrigin,
+                    relayToken,
+                    query: `MATCH (a)-[:\`${SUBTYPE_OF_PROPERTY_ID}\`]->(b) RETURN a AS sub, a.\`${nameProp}\` AS subName, b AS sup, b.\`${nameProp}\` AS supName LIMIT 250`,
+                    maxPages: 6,
+                    timeoutMs,
+                    fetchImpl,
+                }),
+                runPaginatedOntologyGql({
+                    relayOrigin,
+                    relayToken,
+                    query: `MATCH (p:\`${ONTOLOGY_PROPERTY_ENTITY_ID}\`) RETURN p AS id, p.\`${nameProp}\` AS name LIMIT 250`,
+                    maxPages: 8,
+                    timeoutMs,
+                    fetchImpl,
+                }),
+                runPaginatedOntologyGql({
+                    relayOrigin,
+                    relayToken,
+                    query: `MATCH (t:\`${ONTOLOGY_TYPE_ENTITY_ID}\`) WHERE t.\`${SHOULD_INDEX_PROPERTY_ID}\` = false RETURN t AS id LIMIT 250`,
+                    maxPages: 1,
+                    timeoutMs,
+                    fetchImpl,
+                }),
+            ]);
+            const types = [];
+            for (const r of typeRows) {
+                const id = extractHexField(r.id);
+                const name = typeof r.name === 'string' ? r.name.trim() : '';
+                if (id && name)
+                    types.push({ id, name });
+            }
+            const subtypeEdges = [];
+            const seenTypeIds = new Set(types.map(t => t.id));
+            for (const r of edgeRows) {
+                const subtypeId = extractHexField(r.sub);
+                const supertypeId = extractHexField(r.sup);
+                if (subtypeId && supertypeId) {
+                    subtypeEdges.push({ subtypeId, supertypeId });
+                    const subName = typeof r.subName === 'string' ? r.subName.trim() : '';
+                    if (subName && !seenTypeIds.has(subtypeId)) {
+                        seenTypeIds.add(subtypeId);
+                        types.push({ id: subtypeId, name: subName });
+                    }
+                    const supName = typeof r.supName === 'string' ? r.supName.trim() : '';
+                    if (supName && !seenTypeIds.has(supertypeId)) {
+                        seenTypeIds.add(supertypeId);
+                        types.push({ id: supertypeId, name: supName });
+                    }
+                }
+            }
+            const properties = [];
+            for (const r of propRows) {
+                const id = extractHexField(r.id);
+                const name = typeof r.name === 'string' ? r.name.trim() : '';
+                if (id && name)
+                    properties.push({ id, name });
+            }
+            const nonIndexedTypeIds = nonIndexedRows.map(r => extractHexField(r.id)).filter(Boolean);
+            if (types.length === 0 && subtypeEdges.length === 0)
+                return null;
+            const graph = buildLiveOntologyGraph({ types, subtypeEdges, properties, nonIndexedTypeIds });
+            cachedOntologyGraph = graph;
+            return graph;
+        }
+        catch {
+            return null;
+        }
+    });
+}
+//# sourceMappingURL=ontology.js.map
