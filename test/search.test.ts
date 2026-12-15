@@ -4,7 +4,9 @@ import {
   applyTypeAwareMmr,
   BoundedTtlCache,
   buildDynamicOntologyIndex,
+  buildLiveOntologyGraph,
   buildLiveOntologyGraphFromSchema,
+  buildOntologyIndexFromLiveGraph,
   CircuitBreaker,
   compileAuthorityScanToGql,
   compileFactoidToGql,
@@ -27,6 +29,7 @@ import {
   isSentenceLikeHeadline,
   isSubtypeOrSame,
   lookupOntologyPropertyId,
+  matchesAnySpace,
   mergeStructuredIrIntoPlan,
   normalizeCrossLingualQuery,
   normalizeLocationSync,
@@ -36,6 +39,7 @@ import {
   reconcileTypesWithLiveOntology,
   refineIntentWithLiveDictionaries,
   rerankCandidatesWithVoyage,
+  resetRelaySearchCircuitBreaker,
   resolveCreatorEdgeIds,
   resolveOntologySortalRoot,
   SearchCancellationTree,
@@ -45,6 +49,7 @@ import {
   selectTopOntologyRoutedSpaces,
   setCachedLiveOntologyGraphForTests,
   shouldTriggerCrossEncoderRerank,
+  smartSearch,
   splitHybridWaveContribution,
   tokenize,
   warmLiveOntologyGraph,
@@ -1041,5 +1046,153 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
     expect(unscopedHits[0]?.spaceName).toBe('Dining');
     expect(unscopedHits[0]?.spaceNames).toEqual(['Dining', 'Los Angeles']);
     expect(unscopedHits[0]?.imageUrl).toBe('https://f.geobrowser.io/abc');
+  });
+
+  test('chi global index upgrades: spaceCount prior, matchesAnySpace, parallel unscoped hybrid, and smartSearch', async () => {
+    resetRelaySearchCircuitBreaker();
+    const drinksSpace = '00c29b6e000040008000000000000001';
+    const placesSpace = '84a679ce000040008000000000000002';
+    const diningSpace = 'f3dc11af000040008000000000000003';
+    const cityTypeId = '01b05333941a4b00bc78fac5a15b467d';
+
+    // 1. spaceCount boosts canonical cross-space entities even with 0 Wikipedia views
+    const stubPrior = computeCalibratedStaticPrior({ authorityViews: 0, spaceCount: 1 });
+    const multiSpacePrior = computeCalibratedStaticPrior({
+      authorityViews: 0,
+      spaceCount: 32,
+      description: 'Capital of Japan and the most populous metropolitan area in the world.',
+      imageUrl: 'https://f.geobrowser.io/tokyo',
+      types: [{ id: cityTypeId, name: 'City' }],
+    });
+    expect(multiSpacePrior.staticPrior).toBeGreaterThan(stubPrior.staticPrior + 0.55);
+
+    // 2. matchesAnySpace checks ALL touching spaceIds (not just the alphabetically smallest UUID)
+    expect(matchesAnySpace({ space: drinksSpace, spaceIds: [drinksSpace, placesSpace] }, new Set([placesSpace]))).toBe(
+      true,
+    );
+    expect(matchesAnySpace({ space: drinksSpace, spaceIds: [drinksSpace] }, new Set([placesSpace]))).toBe(false);
+
+    // 3. queryRelaySemanticSearch parallel unscoped hybrid + suppressHeadlines
+    const sentModes: Array<{ mode: unknown; hasSpaces: boolean }> = [];
+    const hybridHits = await queryRelaySemanticSearch({
+      query: 'Tokyo',
+      mode: 'hybrid',
+      spaceIds: [],
+      vectorSpaceIds: [placesSpace, diningSpace],
+      suppressHeadlines: true,
+      relayToken: 'test-token',
+      fetchImpl: (async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        sentModes.push({ mode: body.mode, hasSpaces: Array.isArray(body.spaceIds) });
+        if (body.mode === 'bm25') {
+          return new Response(
+            JSON.stringify({
+              results: [
+                {
+                  id: 'aaaaaaaaaaaa4aaa8aaaaaaaaaaaaaaa',
+                  spaceId: drinksSpace,
+                  spaceIds: [drinksSpace],
+                  name: 'Tokyo officials announced a new municipal policy affecting neighborhood transit fares across eastern districts',
+                  typeIds: ['96f859efa1ca4b229372c86ad58b694b'],
+                  typeNames: ['Claim'],
+                  score: 80,
+                },
+                {
+                  id: 'bbbbbbbbbbbb4bbb8bbbbbbbbbbbbbbb',
+                  spaceId: drinksSpace,
+                  spaceIds: [drinksSpace, placesSpace],
+                  spaceNames: ['Drinks', 'Places'],
+                  name: 'Tokyo',
+                  description: 'Capital city of Japan.',
+                  imageUrl: 'https://f.geobrowser.io/tokyo',
+                  typeIds: [cityTypeId],
+                  typeNames: ['City'],
+                  popularity: 26_000_000,
+                  score: 75,
+                },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                id: 'bbbbbbbbbbbb4bbb8bbbbbbbbbbbbbbb',
+                spaceId: placesSpace,
+                spaceIds: [placesSpace],
+                spaceName: 'Places',
+                name: 'Tokyo',
+                score: 0.12,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }) as typeof fetch,
+    });
+    expect(sentModes).toContainEqual({ mode: 'bm25', hasSpaces: false });
+    expect(sentModes).toContainEqual({ mode: 'vector', hasSpaces: true });
+    expect(hybridHits[0]?.name).toBe('Tokyo');
+    expect(hybridHits[0]?.matchedLegs).toBe(3);
+    expect(hybridHits[0]?.spaceIds).toEqual([drinksSpace, placesSpace]);
+
+    // 4. buildOntologyIndexFromLiveGraph + smartSearch (zero Tables, zero LLMs)
+    const graph = buildLiveOntologyGraph({
+      types: [{ id: cityTypeId, name: 'City', spaceIds: [placesSpace] }],
+      subtypeEdges: [],
+      properties: [],
+    });
+    const derived = buildOntologyIndexFromLiveGraph(graph);
+    expect(derived.typesById.get(cityTypeId)?.name).toBe('City');
+
+    const smart = await smartSearch({
+      query: 'Tokyo',
+      liveGraph: graph,
+      relayToken: 'test-token',
+      fetchImpl: (async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        if (body.mode === 'bm25' || body.mode === 'typeahead') {
+          return new Response(
+            JSON.stringify({
+              results: [
+                {
+                  id: 'cccccccccccc4ccc8ccccccccccccccc',
+                  spaceId: drinksSpace,
+                  spaceIds: [drinksSpace],
+                  name: 'Tokyo',
+                  typeIds: [cityTypeId],
+                  typeNames: ['City'],
+                  popularity: 0,
+                  score: 42,
+                },
+                {
+                  id: 'bbbbbbbbbbbb4bbb8bbbbbbbbbbbbbbb',
+                  spaceId: drinksSpace,
+                  spaceIds: [drinksSpace, placesSpace],
+                  spaceNames: ['Drinks', 'Places'],
+                  name: 'Tokyo',
+                  description: 'Capital of Japan and major global metropolis.',
+                  imageUrl: 'https://f.geobrowser.io/tokyo',
+                  typeIds: [cityTypeId],
+                  typeNames: ['City'],
+                  popularity: 26_000_000,
+                  score: 40,
+                },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return new Response(JSON.stringify({ results: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }) as typeof fetch,
+    });
+    // Canonical 2-space rich Tokyo (pop=26M) MUST beat the undescribed 1-space stub (pop=0)!
+    expect(smart.results[0]?.id).toBe('bbbbbbbbbbbb4bbb8bbbbbbbbbbbbbbb');
+    expect(smart.results[0]?.spaceIds).toEqual([drinksSpace, placesSpace]);
   });
 });

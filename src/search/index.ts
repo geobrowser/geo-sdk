@@ -16,12 +16,14 @@
 
 import { isValidHexId, normalizeHexId } from '../relay/identity.js';
 import { getCachedLiveOntologyGraph } from './ontology.js';
+import { computeCalibratedStaticPrior, isSentenceLikeHeadline } from './scorer.js';
 import { CircuitBreaker, isAbortError } from './state-machines.js';
 
 export * from './gazetteer.js';
 export * from './gql-compiler.js';
 export * from './lexicon.js';
 export * from './ontology.js';
+export * from './orchestrator.js';
 export * from './plan-ir.js';
 export * from './rerank.js';
 export * from './scorer.js';
@@ -92,6 +94,14 @@ export async function queryRelaySemanticSearch(opts: {
   readonly mode: 'vector' | 'hybrid' | 'bm25' | 'typeahead' | 'exact';
   /** Optional space IDs. Omit or pass `[]` for global unscoped search (routed to the unified search node on Relay). */
   readonly spaceIds?: readonly string[];
+  /**
+   * Optional hub Space IDs for the dense vector leg when `mode === 'hybrid'` and `spaceIds` is
+   * omitted/empty: runs unscoped `chi` BM25 (~45ms) in parallel with scoped vector (~150ms)
+   * instead of hitting NYC's multi-shard `every_space` hybrid cliff.
+   */
+  readonly vectorSpaceIds?: readonly string[];
+  /** Demote long sentence-like news/claim headlines in lexical/typeahead results. */
+  readonly suppressHeadlines?: boolean;
   readonly limit?: number;
   readonly typeId?: string;
   /** Optional multi-type filter (e.g. live Ontology subtype closure, up to 32 IDs). */
@@ -123,6 +133,80 @@ export async function queryRelaySemanticSearch(opts: {
     MAX_VECTOR_SPACES_PER_CALL * MAX_VECTOR_CHUNKS,
   );
   if (!query && !similarTo) return [];
+
+  // Fast global hybrid: when unscoped (`spaces.length === 0`) and `vectorSpaceIds` are supplied,
+  // run global curated `chi` BM25 in parallel with scoped NYC vector and fuse cleanly (0 503 cliff!).
+  const vectorSpaces = [...new Set((opts.vectorSpaceIds ?? []).filter(isValidHexId).map(s => normalizeHexId(s)))].slice(
+    0,
+    MAX_VECTOR_SPACES_PER_CALL,
+  );
+  if (opts.mode === 'hybrid' && spaces.length === 0 && vectorSpaces.length > 0 && query) {
+    const [lexHits, vecHits] = await Promise.all([
+      queryRelaySemanticSearch({
+        ...opts,
+        mode: 'bm25',
+        spaceIds: [],
+        vectorSpaceIds: undefined,
+      }),
+      queryRelaySemanticSearch({
+        ...opts,
+        mode: 'vector',
+        spaceIds: vectorSpaces,
+        vectorSpaceIds: undefined,
+      }),
+    ]);
+    const fused = new Map<string, RelaySemanticHit>();
+    for (const h of lexHits) {
+      fused.set(h.id, { ...h, matchedLegs: 1, semanticMode: 'hybrid' });
+    }
+    for (const h of vecHits) {
+      const prev = fused.get(h.id);
+      if (!prev) {
+        fused.set(h.id, { ...h, matchedLegs: 2, semanticMode: 'hybrid' });
+        continue;
+      }
+      const mergedSpaceIds = [
+        ...new Set([
+          ...(prev.spaceIds ?? (prev.space ? [prev.space] : [])),
+          ...(h.spaceIds ?? (h.space ? [h.space] : [])),
+        ]),
+      ];
+      const mergedSpaceNames = [
+        ...new Set([
+          ...(prev.spaceNames ?? (prev.spaceName ? [prev.spaceName] : [])),
+          ...(h.spaceNames ?? (h.spaceName ? [h.spaceName] : [])),
+        ]),
+      ];
+      const lexSim = prev.semanticSimilarity ?? 0.5;
+      const vecSim = h.semanticSimilarity ?? 0.5;
+      fused.set(h.id, {
+        ...prev,
+        ...(mergedSpaceIds.length > 0 ? { spaceIds: mergedSpaceIds } : {}),
+        ...(mergedSpaceNames.length > 0 ? { spaceNames: mergedSpaceNames } : {}),
+        description: (prev.description?.length ?? 0) >= (h.description?.length ?? 0) ? prev.description : h.description,
+        imageUrl: prev.imageUrl || h.imageUrl,
+        types: (prev.types?.length ?? 0) > 0 ? prev.types : h.types,
+        popularity: Math.max(prev.popularity ?? 0, h.popularity ?? 0),
+        vectorScore: h.vectorScore,
+        lexicalScore: prev.lexicalScore,
+        matchedLegs: 3,
+        semanticSimilarity: Math.min(0.99, 0.55 * Math.max(lexSim, vecSim) + 0.45 * Math.min(lexSim, vecSim) + 0.08),
+        semanticMode: 'hybrid',
+      });
+    }
+    const hybridRank = (h: RelaySemanticHit): number => {
+      const { staticPrior } = computeCalibratedStaticPrior({
+        authorityViews: h.popularity ?? 0,
+        spaceCount: h.spaceIds?.length,
+        description: h.description,
+        imageUrl: h.imageUrl,
+        types: h.types,
+      });
+      const headlinePenalty = opts.suppressHeadlines && isSentenceLikeHeadline(h.name, h.types) ? -0.35 : 0;
+      return (h.semanticSimilarity ?? 0) + 0.14 * staticPrior + (h.matchedLegs === 3 ? 0.06 : 0) + headlinePenalty;
+    };
+    return [...fused.values()].sort((a, b) => hybridRank(b) - hybridRank(a)).slice(0, opts.limit ?? 36);
+  }
 
   const relayOrigin = (
     opts.relayOrigin ??
@@ -410,7 +494,15 @@ export async function queryRelaySemanticSearch(opts: {
   }
   const mergeRankKey = (h: RelaySemanticHit): number => {
     const sim = h.semanticSimilarity ?? 0;
-    const richTiebreak = cardRichness(h) * 0.004 + Math.min(0.015, Math.log10(1 + (h.popularity ?? 0)) * 0.002);
+    const { staticPrior } = computeCalibratedStaticPrior({
+      authorityViews: h.popularity ?? 0,
+      spaceCount: h.spaceIds?.length,
+      description: h.description,
+      imageUrl: h.imageUrl,
+      types: h.types,
+    });
+    const headlinePenalty = opts.suppressHeadlines && isSentenceLikeHeadline(h.name, h.types) ? -0.35 : 0;
+    const richTiebreak = cardRichness(h) * 0.003 + 0.09 * staticPrior + headlinePenalty;
     return sim + richTiebreak;
   };
   return [...merged.values()].sort((a, b) => mergeRankKey(b) - mergeRankKey(a)).slice(0, opts.limit ?? 36);

@@ -372,8 +372,34 @@ export function extractParentheticalAliasKey(raw: string): string | null {
   return key.length >= 3 ? key : null;
 }
 
+/**
+ * Returns true when any Space holding/touching `hit` (`spaceIds`, `space`, or `spaceId`)
+ * is in `targetSpaces`. Works cleanly with `chi` multi-space hits where `spaceIds` are
+ * sorted by raw UUID rather than domain relevance.
+ */
+export function matchesAnySpace(
+  hit: {
+    readonly space?: string;
+    readonly spaceId?: string | null;
+    readonly spaceIds?: readonly string[];
+  },
+  targetSpaces: ReadonlySet<string>,
+): boolean {
+  if (targetSpaces.size === 0) return false;
+  if (hit.spaceIds && hit.spaceIds.length > 0) {
+    for (const sid of hit.spaceIds) {
+      if (targetSpaces.has(sid)) return true;
+    }
+  }
+  if (hit.space && targetSpaces.has(hit.space)) return true;
+  if (hit.spaceId && targetSpaces.has(hit.spaceId)) return true;
+  return false;
+}
+
 export function computeCalibratedStaticPrior(opts: {
   readonly authorityViews: number;
+  /** Number of curated Spaces that hold/touch this entity (cross-graph reach signal). */
+  readonly spaceCount?: number;
   readonly description?: string;
   readonly imageUrl?: string;
   readonly types?: ReadonlyArray<{ readonly id?: string; readonly name?: string }>;
@@ -390,6 +416,12 @@ export function computeCalibratedStaticPrior(opts: {
   const hasAnyDesc = descLen > 0;
   const hasImage = Boolean((opts.imageUrl ?? '').trim());
   const hasTypes = (opts.types?.length ?? 0) > 0;
+  const spaceCount =
+    typeof opts.spaceCount === 'number' && Number.isFinite(opts.spaceCount) && opts.spaceCount > 0
+      ? Math.trunc(opts.spaceCount)
+      : 0;
+  // Universal domain-agnostic cross-space reach: 1 space -> 0, 2 -> 0.20, 5 -> 0.47, 10 -> 0.67, 32+ -> 1.0.
+  const spaceReach = spaceCount > 1 ? Math.min(1, Math.log10(spaceCount) / 1.5) : 0;
 
   let completeness = 0;
   if (hasRichDesc) completeness += 0.35;
@@ -408,7 +440,10 @@ export function computeCalibratedStaticPrior(opts: {
   const views = Number.isFinite(opts.authorityViews) && opts.authorityViews > 0 ? opts.authorityViews : 0;
   const logSat = Math.min(1, Math.log10(views + 1) / 7.5);
   const calibratedViews = authorityDampFactor * logSat;
-  const staticPrior = Math.max(0, Math.min(1, 0.62 * calibratedViews + 0.38 * completeness));
+  const baseAuthority = spaceReach > 0 ? Math.max(calibratedViews, 0.72 * spaceReach) : calibratedViews;
+  const combinedAuthority =
+    spaceReach > 0 ? Math.min(1, baseAuthority + 0.16 * spaceReach * (1 - baseAuthority)) : calibratedViews;
+  const staticPrior = Math.max(0, Math.min(1, 0.62 * combinedAuthority + 0.38 * completeness));
   return { staticPrior, completeness, authorityDampFactor };
 }
 
