@@ -10,17 +10,17 @@
  *   4. Uses explicit `CircuitBreaker` state machine (never tripped by `AbortError`).
  */
 
-import { GEO, isValidHexId, normalizeHexId, ONTOLOGY_SPACE_ID, SYS } from '../identity';
+import { GEO, isValidHexId, normalizeHexId, ONTOLOGY_SPACE_ID, SYS } from '../relay/identity.js';
 import {
   expandLocationAdminVariants,
   foldDiacritics,
   normalizeLocationSync,
   SURNAME_PARTICLES,
   titleCaseName,
-} from './lexicon';
-import type { DynamicOntologyIndex, IndexedOntologyType } from './ontology';
-import type { FactoidIrSpec, ParsedNlIntent } from './plan-ir';
-import { CircuitBreaker, isAbortError } from './state-machines';
+} from './lexicon.js';
+import type { DynamicOntologyIndex, IndexedOntologyType } from './ontology.js';
+import type { FactoidIrSpec, ParsedNlIntent } from './plan-ir.js';
+import { CircuitBreaker, isAbortError } from './state-machines.js';
 
 export { ONTOLOGY_SPACE_ID };
 export const SHOULD_INDEX_PROP_ID = '7aec2d9bdf1e4c159e6b40aeea35da3b';

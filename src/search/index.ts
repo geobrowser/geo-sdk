@@ -14,17 +14,17 @@
  *   - Circuit-breaker-protected Relay `/v1/knowledge/search` semantic/hybrid transport
  */
 
-import { isValidHexId, normalizeHexId } from '../identity';
-import { CircuitBreaker, isAbortError } from './state-machines';
+import { isValidHexId, normalizeHexId } from '../relay/identity.js';
+import { CircuitBreaker, isAbortError } from './state-machines.js';
 
-export * from './gazetteer';
-export * from './gql-compiler';
-export * from './lexicon';
-export * from './ontology';
-export * from './plan-ir';
-export * from './rerank';
-export * from './scorer';
-export * from './state-machines';
+export * from './gazetteer.js';
+export * from './gql-compiler.js';
+export * from './lexicon.js';
+export * from './ontology.js';
+export * from './plan-ir.js';
+export * from './rerank.js';
+export * from './scorer.js';
+export * from './state-machines.js';
 
 export interface RelaySemanticHit {
   readonly id: string;

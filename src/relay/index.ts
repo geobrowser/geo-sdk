@@ -6,13 +6,13 @@ export {
   isGeoQueryRefusal,
   verifyGeoWebhookSignature,
   type GeoClient,
-} from './client';
-export { createEdit, GeoEditBuilder, GeoEntityBuilder } from './edit-builder';
+} from './client.js';
+export { createEdit, GeoEditBuilder, GeoEntityBuilder } from './edit-builder.js';
 export {
   buildEntityCardGeoql,
   decodeEntityCardGeoqlPages,
   type BuildEntityCardGeoqlOptions,
-} from './geoql-builder';
+} from './geoql-builder.js';
 export {
   buildEntityGql,
   buildRowsGql,
@@ -23,7 +23,7 @@ export {
   type GeoGqlFilterOp,
   type GeoGqlOrderSpec,
   type GeoGqlWhereRule,
-} from './gql-builder';
+} from './gql-builder.js';
 export {
   blake2b,
   canonicalExternalId,
@@ -37,7 +37,7 @@ export {
   ONTOLOGY_SPACE_ID,
   randomUuidHex,
   SYS,
-} from './identity';
+} from './identity.js';
 export {
   BASE_MAINNET_CAIP2,
   BASE_MAINNET_CHAIN_ID,
@@ -50,5 +50,5 @@ export {
   type CreateX402PaymentHandlerOptions,
   type Eip3009Authorization,
   type Eip3009TypedData,
-} from './x402';
-export type * from './types';
+} from './x402.js';
+export type * from './types.js';

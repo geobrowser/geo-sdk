@@ -5,7 +5,7 @@
  * instance (staging, localhost, self-hosted community Relay, or a same-origin browser proxy).
  */
 
-import { DEFAULT_RELAY_URL, normalizeHexId, randomUuidHex } from './identity';
+import { DEFAULT_RELAY_URL, normalizeHexId, randomUuidHex } from './identity.js';
 import type {
   GeoAgentCapsResponse,
   GeoAgentDeviceExchange,
@@ -68,7 +68,7 @@ import type {
   GeoWorkspacesResponse,
   GeoX402Challenge,
   GeoX402TopUpResult,
-} from './types';
+} from './types.js';
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 

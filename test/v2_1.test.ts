@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { createGeoClient, createX402PaymentHandler, verifyGeoWebhookSignature } from '../src/index';
+import { createGeoClient, createX402PaymentHandler, verifyGeoWebhookSignature } from '../src/relay/index.js';
 
 const SPACE_A = '10101010101041108110101010101010';
 const SPACE_B = '20202020202042208220202020202020';

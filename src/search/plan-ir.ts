@@ -7,7 +7,7 @@
  * *before* GQL compilation and candidate scoring.
  */
 
-import { isValidHexId, normalizeHexId } from '../identity';
+import { isValidHexId, normalizeHexId } from '../relay/identity.js';
 import {
   CONCEPTUAL_NEGATION_EXPANSIONS,
   CREATIVE_WORK_TYPE_NAMES,
@@ -18,8 +18,8 @@ import {
   stemEnglishWord,
   SURNAME_PARTICLES,
   titleCaseName,
-} from './lexicon';
-import type { CreatorVerb, DynamicOntologyIndex, IndexedOntologyType } from './ontology';
+} from './lexicon.js';
+import type { CreatorVerb, DynamicOntologyIndex, IndexedOntologyType } from './ontology.js';
 
 export type SearchExecutionPlan = 'exact_lookup' | 'structured_graph' | 'semantic_discovery';
 export type QueryIntentKind = 'lookup' | 'compare' | 'factoid' | 'filter' | 'discover' | 'similar';

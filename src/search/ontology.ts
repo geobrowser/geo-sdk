@@ -5,10 +5,10 @@
  * or Geo Browser's `DefinitionRegistry`) with zero UI/renderer coupling.
  */
 
-import { isValidHexId, normalizeHexId, ONTOLOGY_SPACE_ID, SYS } from '../identity';
-import type { GeoOntologySchema } from '../types';
-import { HEAD_NOUN_SYNONYMS, NON_PLACE_MODIFIER_WORDS, normalizePhrase, splitCamelCase, stemEnglishWord } from './lexicon';
-import { SingleflightGroup } from './state-machines';
+import { isValidHexId, normalizeHexId, ONTOLOGY_SPACE_ID, SYS } from '../relay/identity.js';
+import type { GeoOntologySchema } from '../relay/types.js';
+import { HEAD_NOUN_SYNONYMS, NON_PLACE_MODIFIER_WORDS, normalizePhrase, splitCamelCase, stemEnglishWord } from './lexicon.js';
+import { SingleflightGroup } from './state-machines.js';
 
 export type CreatorVerb = 'directed' | 'written' | 'composed' | 'painted' | 'designed' | 'created';
 

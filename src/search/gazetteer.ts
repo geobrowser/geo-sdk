@@ -14,10 +14,10 @@ import {
   SUBCITY_PARENT_REGION,
   stemEnglishWord,
   UNAMBIGUOUS_GEO_ABBR,
-} from './lexicon';
-import type { DynamicOntologyIndex } from './ontology';
-import type { ParsedNlIntent } from './plan-ir';
-import { BoundedTtlCache, SingleflightGroup } from './state-machines';
+} from './lexicon.js';
+import type { DynamicOntologyIndex } from './ontology.js';
+import type { ParsedNlIntent } from './plan-ir.js';
+import { BoundedTtlCache, SingleflightGroup } from './state-machines.js';
 
 export interface PlaceAuthorityEntry {
   readonly id: string;

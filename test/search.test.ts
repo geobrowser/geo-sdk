@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { createGeoClient, SYS } from '../src';
+import { createGeoClient, SYS } from '../src/relay/index.js';
 import {
   applyTypeAwareMmr,
   BoundedTtlCache,
@@ -39,7 +39,7 @@ import {
   splitHybridWaveContribution,
   tokenize,
   warmLiveOntologyGraph,
-} from '../src/search';
+} from '../src/search/index.js';
 
 const SAMPLE_SEED: OntologySeed = {
   types: [

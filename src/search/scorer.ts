@@ -9,10 +9,10 @@
  *   channels.
  */
 
-import { isValidHexId, normalizeHexId } from '../identity';
-import { foldDiacritics, normalizePhrase, tokenize } from './lexicon';
-import { isSubtypeOrSame, type LiveOntologyGraph } from './ontology';
-import type { SearchExecutionPlan } from './plan-ir';
+import { isValidHexId, normalizeHexId } from '../relay/identity.js';
+import { foldDiacritics, normalizePhrase, tokenize } from './lexicon.js';
+import { isSubtypeOrSame, type LiveOntologyGraph } from './ontology.js';
+import type { SearchExecutionPlan } from './plan-ir.js';
 
 /** Root spaces whose entire subtrees carry `Should Index = false` (Datasets bulk dumps + Geo internal). */
 export const DATASETS_ROOT_SPACE_ID = '35f4844f239341898c73a73037046c5d';

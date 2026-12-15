@@ -5,14 +5,14 @@
  * Uses `BoundedTtlCache` and binds strictly to the outer `requestSignal` (never `waveSignal`).
  */
 
-import { extractNegatedTerms } from './lexicon';
-import type { DynamicOntologyIndex } from './ontology';
+import { extractNegatedTerms } from './lexicon.js';
+import type { DynamicOntologyIndex } from './ontology.js';
 import {
   parseSemanticPlanJson,
   type SingleShotSemanticPlan,
   type StructuredQueryIr,
-} from './plan-ir';
-import { BoundedTtlCache } from './state-machines';
+} from './plan-ir.js';
+import { BoundedTtlCache } from './state-machines.js';
 
 export interface RerankableCandidate {
   readonly id: string;

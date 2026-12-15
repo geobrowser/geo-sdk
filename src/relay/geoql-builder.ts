@@ -3,14 +3,14 @@
  * (entity dossiers across 1..32 spaces, schema + rows screens).
  */
 
-import { isValidHexId, normalizeHexId, SYS } from './identity';
+import { isValidHexId, normalizeHexId, SYS } from './identity.js';
 import type {
   GeoEntityBacklink,
   GeoEntityCard,
   GeoEntityStatement,
   GeoGeoqlPage,
   GeoJsonValue,
-} from './types';
+} from './types.js';
 
 export interface BuildEntityCardGeoqlOptions {
   readonly perProperty?: number;

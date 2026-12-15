@@ -5,8 +5,8 @@
  * filter value through `$pN` GQL parameters (`id:<32-hex>` for entity references).
  */
 
-import { geoRef, isValidHexId, normalizeHexId, SYS } from './identity';
-import type { GeoGqlParamScalar } from './types';
+import { geoRef, isValidHexId, normalizeHexId, SYS } from './identity.js';
+import type { GeoGqlParamScalar } from './types.js';
 
 export type GeoGqlFilterOp =
   | 'eq'

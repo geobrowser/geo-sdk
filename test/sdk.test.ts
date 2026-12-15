@@ -17,7 +17,7 @@ import {
   normalizeHexId,
   parseWhereRules,
   SYS,
-} from '../src/index.ts';
+} from '../src/relay/index.js';
 
 const SPACE_ID = '10101010101041108110101010101010';
 const TYPE_ID = '33333333333343338333333333333333';

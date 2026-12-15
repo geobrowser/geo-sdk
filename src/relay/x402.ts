@@ -5,7 +5,7 @@
  * Works with viem (`privateKeyToAccount` / `WalletClient`), Privy (`useSignTypedData`), or ethers.
  */
 
-import type { GeoPaymentHandler, GeoX402AcceptOption, GeoX402Challenge } from './types';
+import type { GeoPaymentHandler, GeoX402AcceptOption, GeoX402Challenge } from './types.js';
 
 export const BASE_MAINNET_CAIP2 = 'eip155:8453';
 export const BASE_MAINNET_CHAIN_ID = 8453;

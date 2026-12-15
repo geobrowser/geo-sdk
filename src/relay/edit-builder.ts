@@ -2,14 +2,14 @@
  * Ergonomic builder for declarative `geo-graph-edit/v1` payloads accepted by Geo Relay.
  */
 
-import { isValidHexId, normalizeHexId } from './identity';
+import { isValidHexId, normalizeHexId } from './identity.js';
 import type {
   GeoEditEntitySpec,
   GeoEditQualifierSpec,
   GeoEditStatementSpec,
   GeoEditValueType,
   GeoGraphEditV1,
-} from './types';
+} from './types.js';
 
 function normalizeEntityKey(key: string): string {
   const trimmed = key.trim();
