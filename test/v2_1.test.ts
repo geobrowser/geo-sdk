@@ -146,7 +146,7 @@ describe('@geoprotocol/geo-sdk v2.1.0 APIs', () => {
     });
     expect(calls[1]?.method).toBe('POST');
 
-    await client.queryGql({ spaceId: SPACE_A, query: 'MATCH (n) RETURN n.Name LIMIT 5', explain: true });
+    await client.query({ spaceId: SPACE_A, query: 'MATCH (n) RETURN n.Name LIMIT 5', explain: true });
     expect(calls[2]?.url).toContain('dryRun=true');
 
     const events: { event: string; seq?: number }[] = [];

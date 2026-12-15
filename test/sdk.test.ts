@@ -142,14 +142,14 @@ describe('createGeoClient Relay transport & endpoints', () => {
     const schema = await client.spaces.schema(SPACE_ID);
     expect(schema.spaceId).toBe(SPACE_ID);
 
-    const gql = await client.queryGql({
+    const gql = await client.query({
       spaceId: SPACE_ID,
       query: 'MATCH (n) RETURN n.Name AS name LIMIT 5',
       params: { target: geoRef(ENTITY_ID) },
     });
     expect('rows' in gql && gql.rowCount).toBe(1);
 
-    const geoql = await client.queryGeoql({
+    const geoql = await client.query({
       spaceId: SPACE_ID,
       doc: '.{ .version = 1, .select = .{ .types = .{ .field = "types" } } }',
     });
@@ -177,13 +177,16 @@ describe('createGeoClient Relay transport & endpoints', () => {
     expect(seen[5]?.method).toBe('POST');
   });
 
-  test('routes branch edits & change requests and maps structured Relay errors', async () => {
+  test('routes branch edits & edit proposals and maps structured Relay errors', async () => {
     const client = createGeoClient({
       relayUrl: 'https://relay.example.org',
       auth: 'geo_agt_123',
-      fetch: mockFetch((url, init) => {
+      fetch: mockFetch((url) => {
         if (url.endsWith(`/v1/knowledge/branches/${BRANCH_ID}/edit`)) {
           return Response.json({ headSeq: 2, statementCount: 1 });
+        }
+        if (url.endsWith(`/v1/knowledge/branches/${BRANCH_ID}/change-requests`)) {
+          return Response.json({ id: ENTITY_ID, status: 'open', title: 'Add Kyoto' });
         }
         return new Response(JSON.stringify({ error: 'forbidden_resource', field: 'workspace' }), {
           status: 403,
@@ -195,6 +198,9 @@ describe('createGeoClient Relay transport & endpoints', () => {
     const edit = createEdit().entity('$x', e => e.name('Test')).build();
     const applied = await client.branches.applyEdit(BRANCH_ID, edit);
     expect(applied.headSeq).toBe(2);
+
+    const proposed = await client.edits.propose(BRANCH_ID, { sourceVersionSeq: 2, title: 'Add Kyoto' });
+    expect(proposed.id).toBe(ENTITY_ID);
 
     let caught: unknown;
     try {
@@ -263,7 +269,7 @@ describe('createGeoClient Relay transport & endpoints', () => {
       }),
     });
 
-    const res = await client.queryGql({ spaceId: SPACE_ID, query: 'MATCH (n) RETURN n.Name AS name LIMIT 5' });
+    const res = await client.query({ spaceId: SPACE_ID, query: 'MATCH (n) RETURN n.Name AS name LIMIT 5' });
     expect(calls).toBe(2);
     expect('rows' in res && res.rowCount).toBe(1);
     expect(rateLimits[0]).toEqual({
@@ -289,7 +295,7 @@ describe('createGeoClient Relay transport & endpoints', () => {
     });
     let err402: unknown;
     try {
-      await unpaid.queryGql({ spaceId: SPACE_ID, query: 'MATCH (n) RETURN n LIMIT 1' });
+      await unpaid.query({ spaceId: SPACE_ID, query: 'MATCH (n) RETURN n LIMIT 1' });
     } catch (e) {
       err402 = e;
     }
@@ -395,7 +401,7 @@ describe('GeoQL entity dossier builder/decoder & async paginators', () => {
     ]);
   });
 
-  test('iterateGql paginates across cursors and throws GeoQueryRefusalError on refusal', async () => {
+  test('iterate paginates across cursors and throws GeoQueryRefusalError on refusal', async () => {
     let pageCalls = 0;
     const client = createGeoClient({
       relayUrl: 'https://relay.example.org',
@@ -435,18 +441,18 @@ describe('GeoQL entity dossier builder/decoder & async paginators', () => {
     });
 
     const names: string[] = [];
-    for await (const row of client.iterateGql({ spaceId: SPACE_ID, query: 'MATCH (n) RETURN n.Name AS name LIMIT 1' })) {
+    for await (const row of client.iterate({ spaceId: SPACE_ID, query: 'MATCH (n) RETURN n.Name AS name LIMIT 1' })) {
       names.push(String(row.name));
     }
     expect(names).toEqual(['Kyoto', 'Osaka']);
     expect(pageCalls).toBe(2);
 
-    const refusal = await client.queryGql({ spaceId: SPACE_ID, query: 'BAD' });
+    const refusal = await client.query({ spaceId: SPACE_ID, query: 'BAD' });
     expect(isGeoQueryRefusal(refusal)).toBe(true);
 
     let thrown: unknown;
     try {
-      for await (const _row of client.iterateGql({ spaceId: SPACE_ID, query: 'BAD' })) {
+      for await (const _row of client.iterate({ spaceId: SPACE_ID, query: 'BAD' })) {
         // should throw
       }
     } catch (e) {
@@ -470,9 +476,14 @@ describe('unified @geoprotocol/geo-sdk root (on-chain + off-chain)', () => {
     const relay = root.createGeoClient({ relayUrl: 'https://relay.example.test' });
     expect(relay.relayUrl).toBe('https://relay.example.test');
     expect(typeof relay.search).toBe('function');
-    expect(typeof relay.queryGql).toBe('function');
+    expect(typeof relay.query).toBe('function');
+    expect(typeof relay.iterate).toBe('function');
     expect(typeof relay.ontology).toBe('function');
     expect(typeof relay.branches.create).toBe('function');
+    expect(typeof relay.edits.submit).toBe('function');
+    expect(typeof relay.edits.propose).toBe('function');
+    expect(typeof relay.files.upload).toBe('function');
+    expect(typeof relay.billing.getBalance).toBe('function');
 
     // Both on-chain Ops/personalSpace/daoSpace AND off-chain createEdit/buildRowsGql/entityId coexist on root
     expect(typeof root.Ops.entities.create).toBe('function');
