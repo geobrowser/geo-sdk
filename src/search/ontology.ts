@@ -992,6 +992,34 @@ export function reconcileTypesWithLiveOntology(opts: {
   return [];
 }
 
+/**
+ * Schema-driven space selector for untyped global lookups (0 hardcoded type names!):
+ * ranks spaces from `LiveOntologyGraph.typeSpaceIdsById` by how many distinct Ontology types
+ * declare them as their primary route (`[0]`), excluding already-scheduled spaces.
+ */
+export function selectTopOntologyRoutedSpaces(
+  graph: LiveOntologyGraph | null,
+  excludeSpaceIds: Iterable<string> = [],
+  max = 8,
+): string[] {
+  if (!graph || max <= 0) return [];
+  const excluded = new Set<string>();
+  for (const raw of excludeSpaceIds) {
+    const norm = safeNormHex(raw);
+    if (norm) excluded.add(norm);
+  }
+  const counts = new Map<string, number>();
+  for (const spaceIds of graph.typeSpaceIdsById.values()) {
+    const primary = spaceIds[0];
+    if (!primary || excluded.has(primary)) continue;
+    counts.set(primary, (counts.get(primary) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .sort((a, b) => (b[1] !== a[1] ? b[1] - a[1] : a[0].localeCompare(b[0])))
+    .slice(0, max)
+    .map(([sid]) => sid);
+}
+
 /** Synchronous 0ms getter for the hot search path. */
 export function getCachedLiveOntologyGraph(): LiveOntologyGraph | null {
   if (cachedOntologyGraph && Date.now() - cachedOntologyGraph.loadedAt < ONTOLOGY_GRAPH_TTL_MS) {

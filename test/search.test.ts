@@ -14,6 +14,7 @@ import {
   computeDbsfNormalizedScores,
   convertUnitToSi,
   decodeRelayGqlRows,
+  decomposeComplexQueryToIr,
   expandLocationAdminVariants,
   expandPlaceSpellingVariants,
   expandPushdownTypeIds,
@@ -35,12 +36,15 @@ import {
   refineIntentWithLiveDictionaries,
   rerankCandidatesWithVoyage,
   resolveCreatorEdgeIds,
+  resolveOntologySortalRoot,
   SearchCancellationTree,
   SearchPipelineTracker,
   SingleflightGroup,
   selectCoherentComparePair,
+  selectTopOntologyRoutedSpaces,
   setCachedLiveOntologyGraphForTests,
   shouldTriggerCrossEncoderRerank,
+  shouldTriggerStructuredIrDecomposer,
   splitHybridWaveContribution,
   tokenize,
   warmLiveOntologyGraph,
@@ -897,5 +901,133 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
     );
     expect(appleMmr[0]?.title).toBe('Apple');
     expect(appleMmr.slice(0, 3).some(x => x.title === 'Apple Park')).toBe(true);
+  });
+
+  test('generalized ontology DAG sortals, schema-driven lookup space ranking, and cached Structured-IR decomposer', async () => {
+    // 1) Ontology DAG sortal traversal diversifies arbitrary types ("Mercury": Planet/Star -> AstronomicalObject vs ChemicalElement)
+    const astroRoot = 'a5700000111141118111111111111111';
+    const planetId = 'a5700001222242228222222222222222';
+    const starId = 'a5700002333343338333333333333333';
+    const elemId = 'c4e00003444444448444444444444444';
+    const entityId = 'e0000000555545558555555555555555';
+    const spA = '11111111111141118111111111111111';
+    const spB = '22222222222242228222222222222222';
+    const spC = '33333333333343338333333333333333';
+
+    const dagGraph = buildLiveOntologyGraphFromSchema({
+      spaceId: '666b6cf365e248329359cb7393cca449',
+      types: [
+        { id: entityId, name: 'Entity' },
+        { id: astroRoot, name: 'Astronomical Object' },
+        { id: planetId, name: 'Planet' },
+        { id: starId, name: 'Star' },
+        { id: elemId, name: 'Chemical Element' },
+      ],
+      properties: [],
+      subtypeEdges: [
+        { subtypeId: astroRoot, supertypeId: entityId },
+        { subtypeId: planetId, supertypeId: astroRoot },
+        { subtypeId: starId, supertypeId: astroRoot },
+        { subtypeId: elemId, supertypeId: entityId },
+      ],
+      typeRoutes: [
+        { typeId: planetId, spaceIds: [spB] },
+        { typeId: starId, spaceIds: [spB] },
+        { typeId: astroRoot, spaceIds: [spB] },
+        { typeId: elemId, spaceIds: [spC] },
+        { typeId: entityId, spaceIds: [spA] },
+      ],
+    });
+
+    expect(resolveOntologySortalRoot(planetId, 'Planet', dagGraph)).toBe(astroRoot);
+    expect(resolveOntologySortalRoot(starId, 'Star', dagGraph)).toBe(astroRoot);
+    expect(resolveOntologySortalRoot(elemId, 'Chemical Element', dagGraph)).toBe(elemId);
+
+    const mercuryMmr = applyTypeAwareMmr(
+      [
+        { score: 100, primaryType: 'Planet', primaryTypeId: planetId, title: 'Mercury' },
+        { score: 95, primaryType: 'Star', primaryTypeId: starId, title: 'Mercury Star' },
+        { score: 92, primaryType: 'Planet', primaryTypeId: planetId, title: 'Mercury Exoplanet' },
+        { score: 86, primaryType: 'Chemical Element', primaryTypeId: elemId, title: 'Mercury (element)' },
+      ],
+      3,
+      0.68,
+      dagGraph,
+    );
+    expect(mercuryMmr[0]?.title).toBe('Mercury');
+    expect(mercuryMmr.slice(0, 3).some(x => x.title === 'Mercury (element)')).toBe(true);
+
+    // 2) Schema-driven lookup space ranking orders by distinct routed type count and excludes existing hubs
+    expect(selectTopOntologyRoutedSpaces(dagGraph, [spA], 4)).toEqual([spB, spC]);
+
+    // 3) Structured-IR decomposer triggers on non-English and multi-clause compositional NL and caches results
+    expect(
+      shouldTriggerStructuredIrDecomposer({
+        query: '京都のおすすめラーメン店',
+        matchedTypeCount: 0,
+        hasLocation: false,
+        hasCreator: false,
+        unconsumedTokenCount: 2,
+      }),
+    ).toBe(true);
+    expect(
+      shouldTriggerStructuredIrDecomposer({
+        query: 'books adapted into Oscar winning films',
+        matchedTypeCount: 1,
+        hasLocation: false,
+        hasCreator: false,
+        unconsumedTokenCount: 4,
+      }),
+    ).toBe(true);
+
+    const irCache = new BoundedTtlCache<string, { includeTerms: string[]; excludeTerms: string[] }>({
+      maxEntries: 10,
+      ttlMs: 60_000,
+    });
+    let llmCalls = 0;
+    const fakeFetch = (async () => {
+      llmCalls++;
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  targetType: 'Restaurant',
+                  location: 'Kyoto',
+                  creator: null,
+                  includeTerms: ['ramen'],
+                  excludeTerms: [],
+                  minYear: null,
+                  maxYear: null,
+                  semanticQuery: 'best ramen restaurants in Kyoto',
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const first = await decomposeComplexQueryToIr({
+      query: '京都のおすすめラーメン店',
+      candidateTypes: ['Restaurant', 'Film'],
+      apiKey: 'test-key',
+      endpoint: 'https://example.invalid/v1/chat/completions',
+      fetchImpl: fakeFetch,
+      irCache: irCache as never,
+    });
+    const second = await decomposeComplexQueryToIr({
+      query: '京都のおすすめラーメン店',
+      candidateTypes: ['Restaurant', 'Film'],
+      apiKey: 'test-key',
+      endpoint: 'https://example.invalid/v1/chat/completions',
+      fetchImpl: fakeFetch,
+      irCache: irCache as never,
+    });
+    expect(llmCalls).toBe(1);
+    expect(first?.location).toBe('Kyoto');
+    expect(second?.semanticQuery).toBe('best ramen restaurants in Kyoto');
   });
 });

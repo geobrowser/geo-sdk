@@ -160,6 +160,11 @@ export async function rerankCandidatesWithVoyage<T extends RerankableCandidate>(
   }
 }
 
+const defaultStructuredIrCache = new BoundedTtlCache<string, StructuredQueryIr>({
+  maxEntries: 500,
+  ttlMs: 15 * 60_000,
+});
+
 export function shouldTriggerStructuredIrDecomposer(opts: {
   readonly query: string;
   readonly matchedTypeCount: number;
@@ -168,6 +173,21 @@ export function shouldTriggerStructuredIrDecomposer(opts: {
   readonly unconsumedTokenCount: number;
 }): boolean {
   if (hasComplexCompositionalCue(opts.query)) return true;
+  // Arbitrary non-ASCII / non-English NL queries where deterministic English slot parsing found no type/location
+  const hasNonAscii = [...opts.query].some(ch => (ch.codePointAt(0) ?? 0) > 0x7f);
+  if (
+    hasNonAscii &&
+    opts.matchedTypeCount === 0 &&
+    !opts.hasLocation &&
+    !opts.hasCreator &&
+    opts.unconsumedTokenCount >= 2
+  ) {
+    return true;
+  }
+  // Multi-clause compositional NL ("books adapted into Oscar-winning films", "companies founded by Stanford dropouts")
+  if (opts.matchedTypeCount >= 1 && !opts.hasLocation && !opts.hasCreator && opts.unconsumedTokenCount >= 3) {
+    return true;
+  }
   if (opts.matchedTypeCount === 0 && !opts.hasLocation && !opts.hasCreator && opts.unconsumedTokenCount >= 4) {
     return true;
   }
@@ -178,78 +198,23 @@ export function isStructuredIrLlmConfigured(explicitKey?: string): boolean {
   return Boolean(
     (
       explicitKey ??
-      (readServerEnv('GROQ_API_KEY') || readServerEnv('CEREBRAS_API_KEY') || readServerEnv('OPENAI_API_KEY'))
+      (readServerEnv('GROQ_API_KEY') ||
+        readServerEnv('CEREBRAS_API_KEY') ||
+        readServerEnv('GEMINI_API_KEY') ||
+        readServerEnv('GEMINI_KEY') ||
+        readServerEnv('OPENAI_API_KEY'))
     ).trim(),
   );
 }
 
-export async function decomposeComplexQueryToIr(opts: {
-  readonly query: string;
-  readonly candidateTypes: readonly string[];
-  readonly apiKey?: string;
-  readonly endpoint?: string;
-  readonly model?: string;
-  readonly timeoutMs?: number;
-  readonly signal?: AbortSignal;
-  readonly fetchImpl?: typeof fetch;
-}): Promise<StructuredQueryIr | null> {
-  if (opts.signal?.aborted) return null;
-  const groqKey = readServerEnv('GROQ_API_KEY');
-  const cerebrasKey = readServerEnv('CEREBRAS_API_KEY');
-  const openaiKey = readServerEnv('OPENAI_API_KEY');
-  const apiKey = (opts.apiKey ?? (groqKey || cerebrasKey || openaiKey)).trim();
-  if (!apiKey) return null;
-
-  const endpoint =
-    opts.endpoint ??
-    (readServerEnv('GEO_IR_LLM_ENDPOINT') ||
-      (groqKey
-        ? 'https://api.groq.com/openai/v1/chat/completions'
-        : cerebrasKey
-          ? 'https://api.cerebras.ai/v1/chat/completions'
-          : 'https://api.openai.com/v1/chat/completions'));
-  const model =
-    opts.model ??
-    (readServerEnv('GEO_IR_LLM_MODEL') ||
-      (groqKey ? 'llama-3.3-70b-versatile' : cerebrasKey ? 'llama-3.3-70b' : 'gpt-4o-mini'));
-
-  const allowedTypes = opts.candidateTypes.slice(0, 40).join(', ');
-  const f = opts.fetchImpl ?? fetch;
-  const timeoutSignal = AbortSignal.timeout(opts.timeoutMs ?? 380);
-  const requestSignal = opts.signal ? AbortSignal.any([opts.signal, timeoutSignal]) : timeoutSignal;
-
+function parseStructuredIrPayload(raw: string): StructuredQueryIr | null {
   try {
-    const res = await f(endpoint, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        accept: 'application/json',
-        authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model,
-        temperature: 0,
-        max_tokens: 180,
-        response_format: { type: 'json_object' },
-        messages: [
-          {
-            role: 'system',
-            content:
-              `Decompose the user search query into strict JSON with keys: ` +
-              `targetType (one of [${allowedTypes}] or null), location (string or null), ` +
-              `creator (string or null), includeTerms (string[]), excludeTerms (string[]), ` +
-              `minYear (number or null), maxYear (number or null), semanticQuery (string).`,
-          },
-          { role: 'user', content: opts.query },
-        ],
-      }),
-      signal: requestSignal,
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
-    const raw = data.choices?.[0]?.message?.content?.trim();
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const cleaned = raw
+      .trim()
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+    const parsed = JSON.parse(cleaned) as Record<string, unknown>;
     const toStrArr = (v: unknown): string[] =>
       Array.isArray(v)
         ? v.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map(x => x.trim().toLowerCase())
@@ -278,6 +243,114 @@ export async function decomposeComplexQueryToIr(opts: {
       maxYear,
       semanticQuery,
     };
+  } catch {
+    return null;
+  }
+}
+
+export async function decomposeComplexQueryToIr(opts: {
+  readonly query: string;
+  readonly candidateTypes: readonly string[];
+  readonly apiKey?: string;
+  readonly endpoint?: string;
+  readonly model?: string;
+  readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
+  readonly fetchImpl?: typeof fetch;
+  readonly irCache?: BoundedTtlCache<string, StructuredQueryIr>;
+}): Promise<StructuredQueryIr | null> {
+  if (opts.signal?.aborted) return null;
+  const groqKey = readServerEnv('GROQ_API_KEY');
+  const cerebrasKey = readServerEnv('CEREBRAS_API_KEY');
+  const geminiKey = readServerEnv('GEMINI_API_KEY') || readServerEnv('GEMINI_KEY');
+  const openaiKey = readServerEnv('OPENAI_API_KEY');
+  const useGemini = !opts.apiKey && !opts.endpoint && !groqKey && !cerebrasKey && Boolean(geminiKey);
+  const apiKey = (opts.apiKey ?? (groqKey || cerebrasKey || geminiKey || openaiKey)).trim();
+  if (!apiKey) return null;
+
+  const cache = opts.irCache ?? defaultStructuredIrCache;
+  const cacheKey = opts.query.trim().toLowerCase();
+  const cached = cache.get(cacheKey);
+  if (cached) return cached;
+
+  const allowedTypes = opts.candidateTypes.slice(0, 60).join(', ');
+  const systemInstruction =
+    `Decompose the user search query (in any language) into strict JSON with keys: ` +
+    `targetType (one of [${allowedTypes}] or null), location (canonical English place name or null), ` +
+    `creator (string or null), includeTerms (English string[]), excludeTerms (string[]), ` +
+    `minYear (number or null), maxYear (number or null), semanticQuery (concise English search query).`;
+
+  const f = opts.fetchImpl ?? fetch;
+  const timeoutSignal = AbortSignal.timeout(opts.timeoutMs ?? 420);
+  const requestSignal = opts.signal ? AbortSignal.any([opts.signal, timeoutSignal]) : timeoutSignal;
+
+  try {
+    let raw: string | undefined;
+    if (useGemini) {
+      const geminiModel = opts.model ?? (readServerEnv('GEO_IR_LLM_MODEL') || 'gemini-2.5-flash-lite');
+      const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent`;
+      const res = await f(geminiUrl, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemInstruction }] },
+          contents: [{ role: 'user', parts: [{ text: opts.query }] }],
+          generationConfig: {
+            temperature: 0,
+            maxOutputTokens: 200,
+            responseMimeType: 'application/json',
+          },
+        }),
+        signal: requestSignal,
+      });
+      if (!res.ok) return null;
+      const data = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      raw = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+    } else {
+      const endpoint =
+        opts.endpoint ??
+        (readServerEnv('GEO_IR_LLM_ENDPOINT') ||
+          (groqKey
+            ? 'https://api.groq.com/openai/v1/chat/completions'
+            : cerebrasKey
+              ? 'https://api.cerebras.ai/v1/chat/completions'
+              : 'https://api.openai.com/v1/chat/completions'));
+      const model =
+        opts.model ??
+        (readServerEnv('GEO_IR_LLM_MODEL') ||
+          (groqKey ? 'llama-3.3-70b-versatile' : cerebrasKey ? 'llama-3.3-70b' : 'gpt-4o-mini'));
+      const res = await f(endpoint, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json',
+          authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          temperature: 0,
+          max_tokens: 180,
+          response_format: { type: 'json_object' },
+          messages: [
+            { role: 'system', content: systemInstruction },
+            { role: 'user', content: opts.query },
+          ],
+        }),
+        signal: requestSignal,
+      });
+      if (!res.ok) return null;
+      const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+      raw = data.choices?.[0]?.message?.content?.trim();
+    }
+    if (!raw) return null;
+    const ir = parseStructuredIrPayload(raw);
+    if (ir) cache.set(cacheKey, ir);
+    return ir;
   } catch {
     return null;
   }

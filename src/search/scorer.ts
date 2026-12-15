@@ -208,7 +208,20 @@ export function splitHybridWaveContribution(opts: {
   return { denseDelta: waveContrib, lexicalDelta: 0, matchedDense: true, matchedLexical: false };
 }
 
-function inferRigidSortalRoot(rawType: string): string {
+const ABSTRACT_ROOT_TYPES = new Set([
+  'entity',
+  'thing',
+  'item',
+  'topic',
+  'record',
+  'entry',
+  'object',
+  'abstract',
+  'concept',
+  'resource',
+]);
+
+function inferRigidSortalRootFallback(rawType: string): string {
   const t = rawType.trim().toLowerCase();
   if (!t) return '';
   if (
@@ -244,14 +257,53 @@ function inferRigidSortalRoot(rawType: string): string {
 }
 
 /**
+ * Resolves the OntoClean rigid sortal root of a candidate's primary Type by walking
+ * `LiveOntologyGraph.supertypeClosureById` upward to the highest non-abstract ancestor
+ * (zero hardcoded type lists for all 534+ live Ontology types), falling back to lexical
+ * heuristics only when no `LiveOntologyGraph` is loaded.
+ */
+export function resolveOntologySortalRoot(
+  primaryTypeId: string | undefined,
+  rawType: string,
+  liveGraph?: LiveOntologyGraph | null,
+): string {
+  if (liveGraph) {
+    const cleanId = primaryTypeId?.trim().toLowerCase().replace(/-/g, '') ?? '';
+    const normLabel = normalizePhrase(rawType);
+    const tid =
+      (cleanId && liveGraph.supertypeClosureById.has(cleanId) ? cleanId : undefined) ??
+      (normLabel ? liveGraph.typeIdsByPhrase.get(normLabel)?.[0] : undefined);
+    if (tid) {
+      const closure = liveGraph.supertypeClosureById.get(tid);
+      if (closure && closure.length > 0) {
+        for (let i = closure.length - 1; i >= 0; i--) {
+          const ancId = closure[i]!;
+          const ancName = (liveGraph.typeNameById.get(ancId) ?? '').trim().toLowerCase();
+          if (ancName && !ABSTRACT_ROOT_TYPES.has(ancName)) {
+            return ancId;
+          }
+        }
+        return tid;
+      }
+    }
+  }
+  return inferRigidSortalRootFallback(rawType);
+}
+
+/**
  * OntoClean rigid-sortal Type-Aware Maximal Marginal Relevance (MMR) diversifier (`<0.2ms` CPU)
  * for short, ambiguous untyped lookups (`Apple`, `Chicago`, `Paris`, `Mercury`, `Jordan`, `The Smiths`).
- * Preserves `#1` top match and surfaces distinct rigid sortals (`Person`, `Place`, `Organization`, `Work`)
- * across the top slots (`DR-214` §3.3).
+ * Preserves `#1` top match and surfaces distinct rigid sortals across the top slots (`DR-214` §3.3),
+ * walking `LiveOntologyGraph` supertype ancestry when provided.
  */
 export function applyTypeAwareMmr<
-  T extends { readonly score: number; readonly primaryType: string; readonly title: string },
->(items: readonly T[], limit: number, lambda = 0.68): T[] {
+  T extends {
+    readonly score: number;
+    readonly primaryType: string;
+    readonly primaryTypeId?: string;
+    readonly title: string;
+  },
+>(items: readonly T[], limit: number, lambda = 0.68, liveGraph?: LiveOntologyGraph | null): T[] {
   if (items.length <= 2) return items.slice(0, limit);
   const pool = items.slice(0, Math.min(items.length, Math.max(limit * 3, 24)));
   const maxS = Math.max(...pool.map(x => x.score));
@@ -259,7 +311,7 @@ export function applyTypeAwareMmr<
   const span = Math.max(1e-6, maxS - minS);
   const normScore = (s: number) => (maxS > 0 ? Math.max(0, s) / maxS : (s - minS) / span);
   const tokCache = pool.map(x => new Set(tokenize(x.title)));
-  const rootCache = pool.map(x => inferRigidSortalRoot(x.primaryType));
+  const rootCache = pool.map(x => resolveOntologySortalRoot(x.primaryTypeId, x.primaryType, liveGraph));
 
   const selectedIdx: number[] = [0];
   const remaining = new Set<number>();
