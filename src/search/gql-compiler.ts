@@ -19,11 +19,11 @@ import {
   titleCaseName,
 } from './lexicon.js';
 import {
-  getSubpropertyClosure,
-  lookupOntologyPropertyId,
   type DynamicOntologyIndex,
+  getSubpropertyClosure,
   type IndexedOntologyType,
   type LiveOntologyGraph,
+  lookupOntologyPropertyId,
 } from './ontology.js';
 import type { FactoidIrSpec, ParsedNlIntent } from './plan-ir.js';
 import { CircuitBreaker, isAbortError } from './state-machines.js';
@@ -490,13 +490,7 @@ export function compileFactoidToGql(opts: {
     }
   }
   const maxEdges = opts.useMultiPropEdge ? 6 : 2;
-  const edges = [
-    ...new Set(
-      expandedEdges
-        .map(escapeIdent)
-        .filter(Boolean),
-    ),
-  ].slice(0, maxEdges);
+  const edges = [...new Set(expandedEdges.map(escapeIdent).filter(Boolean))].slice(0, maxEdges);
   if (edges.length === 0) return [];
 
   const props = [SYS.Name, SYS.Description, GEO.Image, SECONDARY_COVER_ID, P.wikipediaViews]
@@ -505,9 +499,7 @@ export function compileFactoidToGql(opts: {
     .filter(Boolean);
   const returnCols = ['n AS entityId', ...props.map((p, i) => `n.\`${p}\` AS p${String(i).padStart(2, '0')}`)];
   const anchorTitle = titleCaseName(opts.factoid.anchor);
-  const altAnchor = /^the\s+/i.test(anchorTitle)
-    ? anchorTitle.replace(/^the\s+/i, '').trim()
-    : `The ${anchorTitle}`;
+  const altAnchor = /^the\s+/i.test(anchorTitle) ? anchorTitle.replace(/^the\s+/i, '').trim() : `The ${anchorTitle}`;
   const limit = Math.max(4, Math.min(16, opts.limit ?? 10));
 
   const mk = (edgeExpr: string): CompiledGqlSearchPlan => {

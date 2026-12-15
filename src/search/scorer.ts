@@ -211,7 +211,9 @@ export function splitHybridWaveContribution(opts: {
 function inferRigidSortalRoot(rawType: string): string {
   const t = rawType.trim().toLowerCase();
   if (!t) return '';
-  if (/\b(?:person|people|human|musician|actor|author|director|artist|athlete|politician|scientist|founder)\b/.test(t)) {
+  if (
+    /\b(?:person|people|human|musician|actor|author|director|artist|athlete|politician|scientist|founder)\b/.test(t)
+  ) {
     return 'person';
   }
   if (
@@ -228,8 +230,15 @@ function inferRigidSortalRoot(rawType: string): string {
   ) {
     return 'organization';
   }
-  if (/\b(?:film|movie|book|album|song|artwork|painting|game|videogame|boardgame|software|language|work|series)\b/.test(t)) {
+  if (
+    /\b(?:film|movie|book|album|song|artwork|painting|game|videogame|boardgame|software|language|work|series)\b/.test(t)
+  ) {
     return 'work';
+  }
+  if (
+    /\b(?:ingredient|recipe|food|dish|cuisine|beverage|drink|fruit|vegetable|dessert|pastry|meal|cooking)\b/.test(t)
+  ) {
+    return 'food';
   }
   return t;
 }
@@ -267,8 +276,7 @@ export function applyTypeAwareMmr<
       for (const sIdx of selectedIdx) {
         const chosen = pool[sIdx]!;
         const chosenRoot = rootCache[sIdx]!;
-        const sameExact =
-          cand.primaryType && chosen.primaryType && cand.primaryType === chosen.primaryType ? 0.65 : 0;
+        const sameExact = cand.primaryType && chosen.primaryType && cand.primaryType === chosen.primaryType ? 0.65 : 0;
         const sameRoot = candRoot && chosenRoot && candRoot === chosenRoot ? 0.58 : 0;
         const typeSim = Math.max(sameExact, sameRoot);
         const a = tokCache[idx]!;

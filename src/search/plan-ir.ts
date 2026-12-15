@@ -985,7 +985,10 @@ export function compileQueryToIr(rawQuery: string, intent: ParsedNlIntent, ontol
     if (m?.[1]) {
       const anchor = m[1]
         .trim()
-        .replace(/^(?:the\s+(?:movie|film|book|novel|company|city|monument|landmark|album|song|painting|artwork|building|game)\s+)/i, '')
+        .replace(
+          /^(?:the\s+(?:movie|film|book|novel|company|city|monument|landmark|album|song|painting|artwork|building|game)\s+)/i,
+          '',
+        )
         .replace(/\s+(?:movie|film|book|novel|painting)$/i, '')
         .trim();
       if (anchor.length >= 2) {

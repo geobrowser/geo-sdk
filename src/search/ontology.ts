@@ -915,25 +915,47 @@ export function reconcileTypesWithLiveOntology(opts: {
   const { preferredTypes, qualifierTokens, ontology, liveGraph } = opts;
   if (!liveGraph) return [...preferredTypes];
 
+  const canonicalHubSet = new Set(ontology.canonicalHubSpaces);
   const buildLiveIndexedType = (first: LiveOntologyTypeRecord, base?: IndexedOntologyType): IndexedOntologyType => {
     const subs = expandTypeIdsWithSubtypes(liveGraph, [first.id], 16);
     const liveRoutedSpaces = liveGraph.typeSpaceIdsById.get(first.id) ?? [];
+    const basePrimary = base?.primarySpaceIds ?? [];
+    const baseSpaces = base?.spaceIds ?? [];
+    const baseSpaceSet = new Set([...basePrimary, ...baseSpaces]);
+    // Curated Space App primary spaces ALWAYS take precedence over live `typeRoutes`.
+    // For concrete curated types (`basePrimary.length > 0`), inherit dedicated leaf subspaces
+    // from `liveRoutedSpaces` (e.g. Musicians `3f263c`, Museums `26ff37`, Film `d68071`) AFTER
+    // `basePrimary`, while rejecting unrelated root hub spaces (`canonicalHubSpaces`, e.g. `AI`
+    // or `Cooking`) that live `typeRoutes` can attach due to incidental mentions.
+    const safeLiveSpaces =
+      basePrimary.length > 0
+        ? liveRoutedSpaces.filter(sid => baseSpaceSet.has(sid) || !canonicalHubSet.has(sid))
+        : liveRoutedSpaces;
     const inheritedSpaces = [
       ...new Set([
-        ...liveRoutedSpaces,
-        ...(base?.primarySpaceIds ?? []),
-        ...subs.flatMap(sid => liveGraph.typeSpaceIdsById.get(sid) ?? []),
+        ...basePrimary,
+        ...safeLiveSpaces,
+        ...baseSpaces,
         ...subs.flatMap(sid => ontology.typesById.get(sid)?.primarySpaceIds ?? []),
+        ...subs.flatMap(sid =>
+          (liveGraph.typeSpaceIdsById.get(sid) ?? []).filter(
+            s => basePrimary.length === 0 || baseSpaceSet.has(s) || !canonicalHubSet.has(s),
+          ),
+        ),
         ...ontology.canonicalHubSpaces,
       ]),
     ].slice(0, 8);
+    const primarySpaces =
+      base && base.appIds.length > 0 && basePrimary.length > 0
+        ? [...new Set([...basePrimary, ...safeLiveSpaces])].slice(0, 4)
+        : inheritedSpaces.slice(0, 4);
     return {
       id: first.id,
       name: first.name,
       label: base?.label || splitCamelCase(first.name) || first.name,
       phrases: base?.phrases ?? [normalizePhrase(first.name)],
       spaceIds: inheritedSpaces,
-      primarySpaceIds: inheritedSpaces.slice(0, 4),
+      primarySpaceIds: primarySpaces,
       appIds: base?.appIds ?? [],
       primaryAppIds: base?.primaryAppIds ?? [],
       authorityPropId: base?.authorityPropId ?? ontology.propIds.wikipediaViews,
@@ -944,7 +966,8 @@ export function reconcileTypesWithLiveOntology(opts: {
     return preferredTypes.map(t => {
       const liveRouted = liveGraph.typeSpaceIdsById.get(t.id);
       if (liveGraph.typeNameById.has(t.id)) {
-        if (t.appIds.length > 0 && (!liveRouted || liveRouted.every(s => t.spaceIds.includes(s)))) {
+        const hasNewSubspaceRoute = Boolean(liveRouted?.some(s => !t.spaceIds.includes(s) && !canonicalHubSet.has(s)));
+        if (t.appIds.length > 0 && t.primarySpaceIds.length > 0 && !hasNewSubspaceRoute) {
           return t;
         }
         return buildLiveIndexedType({ id: t.id, name: liveGraph.typeNameById.get(t.id)! }, t);

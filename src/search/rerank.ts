@@ -49,6 +49,10 @@ export function hasComplexCompositionalCue(query: string): boolean {
 }
 
 export function shouldTriggerCrossEncoderRerank(input: RerankTriggerInput): boolean {
+  // Never let a neural cross-encoder override deterministic exact-title + authority ranking
+  // on bare entity lookups ("Chicago", "Apple", "Radiohead"), where a cross-encoder frequently
+  // promotes compound names ("Chicago Building") above the canonical entity ("Chicago").
+  if (input.executionPlan === 'entity_lookup') return false;
   const maxElapsed = input.maxElapsedMs ?? 700;
   if (input.elapsedMs >= maxElapsed) return false;
   if (input.topScores.length < 3) return false;

@@ -40,6 +40,7 @@ import {
   SingleflightGroup,
   selectCoherentComparePair,
   setCachedLiveOntologyGraphForTests,
+  shouldTriggerCrossEncoderRerank,
   splitHybridWaveContribution,
   tokenize,
   warmLiveOntologyGraph,
@@ -751,5 +752,150 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
         'Dallas Mavericks American professional basketball team based in Dallas, Texas',
       ),
     ).toBe(false);
+  });
+
+  test('regression guards: curated primarySpaceIds beat live typeRoutes, multi-chunk BM25 normalizes & enriches cards, entity_lookup skips cross-encoder, and food MMR diversifies', async () => {
+    // 1) Curated app-backed types must keep their primarySpaceIds[0], reject unrelated canonical hubs,
+    //    and still append dedicated leaf subspaces from live typeRoutes after primarySpaceIds[0]
+    const filmType = ontology.typesByPhrase.get('film')?.[0];
+    const restType = ontology.typesByPhrase.get('restaurant')?.[0];
+    expect(filmType).toBeDefined();
+    expect(restType).toBeDefined();
+    const unrelatedHub = restType!.primarySpaceIds[0]!;
+    const leafSubspace = 'd68071c3085342eda21d5eaccf788acf';
+    const noisyLiveGraph = buildLiveOntologyGraphFromSchema({
+      spaceId: '666b6cf365e248329359cb7393cca449',
+      types: [{ id: filmType!.id, name: 'Film' }],
+      properties: [],
+      typeRoutes: [{ typeId: filmType!.id, spaceIds: [unrelatedHub, leafSubspace] }],
+    });
+    const reconciled = reconcileTypesWithLiveOntology({
+      preferredTypes: [filmType!],
+      qualifierTokens: [],
+      ontology,
+      liveGraph: noisyLiveGraph,
+    });
+    expect(reconciled[0]?.primarySpaceIds[0]).toBe(filmType!.primarySpaceIds[0]);
+    expect(reconciled[0]?.primarySpaceIds).not.toContain(unrelatedHub);
+    expect(reconciled[0]?.primarySpaceIds).toContain(leafSubspace);
+
+    // 2) Multi-chunk BM25 normalizes incomparable per-chunk IDF scales, keeps Chunk 2 hits, and merges richer card metadata
+    const sharedId = 'aaaa1111aaaa41118111111111111111';
+    const chunk0HitId = 'bbbb2222bbbb42228222222222222222';
+    const chunk1HitId = 'cccc3333cccc43338333333333333333';
+    const spaces24 = Array.from(
+      { length: 14 },
+      (_, i) => `${(i + 1).toString(16).padStart(8, '0')}111141118111111111111111`,
+    );
+    let callNum = 0;
+    const bm25Merged = await queryRelaySemanticSearch({
+      query: 'Chicago',
+      mode: 'bm25',
+      spaceIds: spaces24,
+      limit: 3,
+      relayToken: 'test-token',
+      fetchImpl: (async () => {
+        callNum++;
+        if (callNum === 1) {
+          return new Response(
+            JSON.stringify({
+              results: [
+                // Empty stub in Chunk 0
+                { id: sharedId, spaceId: spaces24[0], spaceName: 'Dining', name: 'Chicago', score: 174 },
+                { id: chunk0HitId, spaceId: spaces24[2], spaceName: 'Places', name: 'Chicago Loop', score: 94 },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            results: [
+              // Rich card for the SAME entity in Chunk 1 + inflated-IDF small-corpus hit
+              {
+                id: sharedId,
+                spaceId: spaces24[1],
+                spaceName: 'Places',
+                name: 'Chicago',
+                description: 'Largest city in Illinois.',
+                imageUrl: 'https://f.geobrowser.io/chicago',
+                typeIds: ['11111111111141118111111111111111'],
+                typeNames: ['City'],
+                popularity: 21_906_400,
+                score: 391,
+              },
+              {
+                id: chunk1HitId,
+                spaceId: spaces24[3],
+                spaceName: 'Architecture',
+                name: 'Chicago Building',
+                description: 'Historic office building.',
+                score: 200,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }) as typeof fetch,
+    });
+    expect(bm25Merged[0]?.id).toBe(sharedId);
+    expect(bm25Merged[0]?.popularity).toBe(21_906_400);
+    expect(bm25Merged[0]?.description).toContain('Illinois');
+    expect(bm25Merged.some(h => h.id === chunk1HitId)).toBe(true);
+    expect(bm25Merged.some(h => h.id === chunk0HitId)).toBe(true);
+
+    // 3) Typed hybrid 0-hit 200 OK self-heals via one untyped retry
+    let hybridCalls = 0;
+    const healed = await queryRelaySemanticSearch({
+      query: 'Peaceful island vacation destinations',
+      mode: 'hybrid',
+      spaceIds: [spaces24[0]!],
+      typeId: filmType!.id,
+      relayToken: 'test-token',
+      fetchImpl: (async (_url, init) => {
+        hybridCalls++;
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as { typeId?: string };
+        if (parsed.typeId) {
+          return new Response(JSON.stringify({ results: [] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            results: [{ id: chunk0HitId, spaceId: spaces24[0], name: 'Gili Islands', score: 0.031 }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }) as typeof fetch,
+    });
+    expect(hybridCalls).toBe(2);
+    expect(healed[0]?.name).toBe('Gili Islands');
+
+    // 4) entity_lookup must never trigger cross-encoder reranking even with flat top-5 scores
+    expect(
+      shouldTriggerCrossEncoderRerank({
+        query: 'Chicago',
+        executionPlan: 'entity_lookup',
+        hasSoftQualifiers: false,
+        hasNegation: false,
+        topScores: [210, 208, 206, 205, 204],
+        elapsedMs: 180,
+      }),
+    ).toBe(false);
+
+    // 5) Rigid-sortal MMR groups Ingredient + Recipe under `food` so Company/Work senses surface on "Apple"
+    const appleMmr = applyTypeAwareMmr(
+      [
+        { score: 120, primaryType: 'Company', title: 'Apple' },
+        { score: 112, primaryType: 'Ingredient', title: 'Cooking Apples' },
+        { score: 110, primaryType: 'Recipe', title: 'Apple Pie' },
+        { score: 108, primaryType: 'Recipe', title: 'Apple cake' },
+        { score: 96, primaryType: 'Place', title: 'Apple Park' },
+      ],
+      3,
+    );
+    expect(appleMmr[0]?.title).toBe('Apple');
+    expect(appleMmr.slice(0, 3).some(x => x.title === 'Apple Park')).toBe(true);
   });
 });

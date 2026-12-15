@@ -212,10 +212,47 @@ export async function queryRelaySemanticSearch(opts: {
       authBreaker.recordSuccess();
       if (opts.mode === 'vector') embedBreaker.recordSuccess();
 
-      const data = (await res.json()) as { results?: RelaySearchWireHit[] };
+      let data = (await res.json()) as { results?: RelaySearchWireHit[] };
+      // Self-heal sparse/un-colocated typed hybrid/vector searches that return 0 rows (`200 OK`):
+      // retry once untyped (`hydrate: 'card'` still carries `typeIds` for 0ms client-side filtering).
+      if (
+        (!data.results || data.results.length === 0) &&
+        (opts.mode === 'hybrid' || opts.mode === 'vector') &&
+        (body.typeId !== undefined || body.typeIds !== undefined) &&
+        !requestSignal.aborted
+      ) {
+        const untypedBody: Record<string, unknown> = {
+          ...body,
+          limit: Math.min(32, perChunkLimit + 8),
+        };
+        delete untypedBody.typeId;
+        delete untypedBody.typeIds;
+        const retryRes = await f(`${relayOrigin}/v1/knowledge/search`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(untypedBody),
+          signal: requestSignal,
+        }).catch(() => null);
+        if (retryRes?.ok) {
+          data = (await retryRes.json()) as { results?: RelaySearchWireHit[] };
+        }
+      }
+
       const liveGraph = getCachedLiveOntologyGraph();
+      const rawResults = data.results ?? [];
+      const isLexicalMode = opts.mode === 'bm25' || opts.mode === 'typeahead' || opts.mode === 'exact';
+      let maxChunkScore = 0;
+      if (isLexicalMode) {
+        for (const h of rawResults) {
+          if (typeof h.score === 'number' && Number.isFinite(h.score) && h.score > maxChunkScore) {
+            maxChunkScore = h.score;
+          }
+        }
+      }
+
       const out: RelaySemanticHit[] = [];
-      for (const h of data.results ?? []) {
+      for (let rankInChunk = 0; rankInChunk < rawResults.length; rankInChunk++) {
+        const h = rawResults[rankInChunk]!;
         const id = h.id && isValidHexId(h.id) ? normalizeHexId(h.id) : '';
         const space = h.spaceId && isValidHexId(h.spaceId) ? normalizeHexId(h.spaceId) : '';
         const name = (h.name || '').trim();
@@ -249,8 +286,17 @@ export async function queryRelaySemanticSearch(opts: {
           matchedLegs = Math.trunc(h.matchedLegs);
         }
 
-        const semanticSimilarity =
-          vecRaw !== undefined
+        // For multi-chunk lexical searches (`bm25` / `typeahead` / `exact`), raw BM25 scores are on
+        // incomparable per-chunk IDF scales (small spaces like `Cooking` emit 2-3x higher raw scores
+        // than large hubs like `Places` / `AI` / `Finance`). Normalize per chunk so every chunk
+        // contributes fairly and never saturates to a flat `0.95`!
+        const chunkRankNorm = 12 / (12 + rankInChunk);
+        const normLexScore = isLexicalMode
+          ? 0.65 * (maxChunkScore > 0 ? Math.max(0, rawScore) / maxChunkScore : chunkRankNorm) + 0.35 * chunkRankNorm
+          : rawScore;
+        const semanticSimilarity = isLexicalMode
+          ? Math.min(0.95, 0.45 + 0.5 * normLexScore)
+          : vecRaw !== undefined
             ? Math.max(0, Math.min(1, 1 - vecRaw))
             : opts.mode === 'vector'
               ? Math.max(0, Math.min(1, 1 - rawScore))
@@ -264,7 +310,7 @@ export async function queryRelaySemanticSearch(opts: {
           description: (h.description || '').trim() || undefined,
           imageUrl: (h.imageUrl || '').trim() || undefined,
           types,
-          score: rawScore,
+          score: isLexicalMode && chunks.length > 1 ? normLexScore : rawScore,
           ordinal: typeof h.ordinal === 'number' ? h.ordinal : undefined,
           lexicalScore: lexRaw,
           vectorScore: vecRaw,
@@ -283,17 +329,43 @@ export async function queryRelaySemanticSearch(opts: {
     }
   };
 
+  const cardRichness = (h: RelaySemanticHit): number =>
+    (h.description ? 2 : 0) +
+    (h.imageUrl ? 2 : 0) +
+    ((h.types?.length ?? 0) > 0 ? 2 : 0) +
+    ((h.popularity ?? 0) > 0 ? 2 : 0);
+
   const chunkResults = await Promise.all(chunks.map(runChunk));
   const merged = new Map<string, RelaySemanticHit>();
   for (const list of chunkResults) {
     for (const hit of list) {
       const prev = merged.get(hit.id);
-      if (!prev || (hit.semanticSimilarity ?? 0) > (prev.semanticSimilarity ?? 0)) {
+      if (!prev) {
         merged.set(hit.id, hit);
+        continue;
       }
+      const prevRich = cardRichness(prev);
+      const hitRich = cardRichness(hit);
+      const useHitPrimary =
+        hitRich > prevRich || (hitRich === prevRich && (hit.semanticSimilarity ?? 0) > (prev.semanticSimilarity ?? 0));
+      const base = useHitPrimary ? hit : prev;
+      const other = useHitPrimary ? prev : hit;
+      merged.set(hit.id, {
+        ...base,
+        description:
+          (base.description?.length ?? 0) >= (other.description?.length ?? 0) ? base.description : other.description,
+        imageUrl: base.imageUrl || other.imageUrl,
+        types: (base.types?.length ?? 0) > 0 ? base.types : other.types,
+        popularity: Math.max(base.popularity ?? 0, other.popularity ?? 0),
+        score: Math.max(base.score ?? 0, other.score ?? 0),
+        semanticSimilarity: Math.max(base.semanticSimilarity ?? 0, other.semanticSimilarity ?? 0),
+      });
     }
   }
-  return [...merged.values()]
-    .sort((a, b) => (b.semanticSimilarity ?? 0) - (a.semanticSimilarity ?? 0))
-    .slice(0, opts.limit ?? 36);
+  const mergeRankKey = (h: RelaySemanticHit): number => {
+    const sim = h.semanticSimilarity ?? 0;
+    const richTiebreak = cardRichness(h) * 0.004 + Math.min(0.015, Math.log10(1 + (h.popularity ?? 0)) * 0.002);
+    return sim + richTiebreak;
+  };
+  return [...merged.values()].sort((a, b) => mergeRankKey(b) - mergeRankKey(a)).slice(0, opts.limit ?? 36);
 }
