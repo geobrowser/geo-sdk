@@ -11,6 +11,7 @@ import {
   NON_PLACE_MODIFIER_WORDS,
   normalizeLocationSync,
   normalizePhrase,
+  SUBCITY_PARENT_REGION,
   stemEnglishWord,
   UNAMBIGUOUS_GEO_ABBR,
 } from './lexicon';
@@ -24,6 +25,7 @@ export interface PlaceAuthorityEntry {
   readonly views: number;
   readonly isDestination: boolean;
   readonly isCountry?: boolean;
+  readonly spaceId?: string;
 }
 
 export interface CachedSpaceTreeSnapshot {
@@ -185,7 +187,7 @@ export function resolvePlaceFromCacheSync(
   phrase: string,
   entries: readonly PlaceAuthorityEntry[],
   limit = 8
-): { ids: string[]; canonicalName: string; isCountry: boolean } | null {
+): { ids: string[]; canonicalName: string; isCountry: boolean; spaceIds?: string[] } | null {
   if (entries.length === 0) return null;
   const clean = phrase.trim();
   const normTarget = normalizePhrase(clean);
@@ -208,10 +210,12 @@ export function resolvePlaceFromCacheSync(
     const best = exactMatches[0]!;
     const canonicalName = best.name.replace(/,.*$/, '').replace(/\s*\([^)]+\)\s*$/, '').trim();
     const isCountry = exactMatches.some(m => m.isCountry);
+    const spaceIds = [...new Set(exactMatches.map(m => m.spaceId).filter((s): s is string => Boolean(s)))];
     return {
       ids: [...new Set(exactMatches.map(m => m.id))].slice(0, limit),
       canonicalName,
       isCountry,
+      ...(spaceIds.length > 0 ? { spaceIds } : {}),
     };
   }
 
@@ -229,10 +233,17 @@ export function resolvePlaceFromCacheSync(
           ...sameCanon.map(e => e.id),
         ]),
       ];
+      const spaceIds = [
+        ...new Set([
+          ...abbr.map(a => a.spaceId).filter((s): s is string => Boolean(s)),
+          ...sameCanon.map(e => e.spaceId).filter((s): s is string => Boolean(s)),
+        ]),
+      ];
       return {
         ids: allIds.slice(0, limit),
         canonicalName,
         isCountry: sameCanon.some(e => e.isCountry) || Boolean(abbr[0]!.isCountry),
+        ...(spaceIds.length > 0 ? { spaceIds } : {}),
       };
     }
     const expandedAbbr = UNAMBIGUOUS_GEO_ABBR[clean.toLowerCase()];
@@ -243,10 +254,12 @@ export function resolvePlaceFromCacheSync(
         return normalizePhrase(base) === normExp || normalizePhrase(e.name) === normExp;
       });
       if (matched.length > 0) {
+        const spaceIds = [...new Set(matched.map(m => m.spaceId).filter((s): s is string => Boolean(s)))];
         return {
           ids: [...new Set(matched.map(m => m.id))].slice(0, limit),
           canonicalName: expandedAbbr,
           isCountry: matched.some(m => m.isCountry),
+          ...(spaceIds.length > 0 ? { spaceIds } : {}),
         };
       }
     }
@@ -264,7 +277,7 @@ export function refineIntentWithLiveDictionaries(opts: {
   readonly foodLexicon: ReadonlySet<string>;
 }): {
   intent: ParsedNlIntent;
-  preResolvedLocation: { ids: string[]; canonicalName: string; isCountry: boolean } | null;
+  preResolvedLocation: { ids: string[]; canonicalName: string; isCountry: boolean; spaceIds?: string[] } | null;
 } {
   const { intent, ontology, placeEntries, foodLexicon } = opts;
   const rawLower = intent.rawQuery.toLowerCase();
@@ -286,16 +299,21 @@ export function refineIntentWithLiveDictionaries(opts: {
   const lookupPlaceSync = (
     span: string,
     atStart: boolean
-  ): { ids: string[]; canonicalName: string; isCountry: boolean } | null => {
+  ): { ids: string[]; canonicalName: string; isCountry: boolean; spaceIds?: string[] } | null => {
     if (!isPlaceCandidateTokenAllowed(span, atStart)) return null;
     if (placeEntries.length > 0) {
       const hit = resolvePlaceFromCacheSync(span, placeEntries, 8);
       if (hit && hit.canonicalName) return hit;
     }
-    const abbr = UNAMBIGUOUS_GEO_ABBR[span.trim().toLowerCase()];
+    const lowSpan = span.trim().toLowerCase();
+    const abbr = UNAMBIGUOUS_GEO_ABBR[lowSpan];
     if (abbr) {
       const norm = normalizeLocationSync(abbr);
       return { ids: [], canonicalName: norm.canonicalName, isCountry: norm.isCountry };
+    }
+    if (SUBCITY_PARENT_REGION[lowSpan]) {
+      const titled = lowSpan.replace(/\b[a-z]/g, ch => ch.toUpperCase());
+      return { ids: [], canonicalName: titled, isCountry: false };
     }
     return null;
   };
@@ -322,7 +340,7 @@ export function refineIntentWithLiveDictionaries(opts: {
   let matchedTypes = [...intent.matchedTypes];
   let locationPhrase = intent.locationPhrase;
   let qualifierTokens = [...intent.qualifierTokens];
-  let preResolvedLocation: { ids: string[]; canonicalName: string; isCountry: boolean } | null = null;
+  let preResolvedLocation: { ids: string[]; canonicalName: string; isCountry: boolean; spaceIds?: string[] } | null = null;
   let changed = false;
 
   const hasGeoVenueType = matchedTypes.some(t => GEO_VENUE_TYPE_NAMES.has(t.name.toLowerCase()));
@@ -331,7 +349,7 @@ export function refineIntentWithLiveDictionaries(opts: {
     let matchedSpan: {
       start: number;
       len: number;
-      hit: { ids: string[]; canonicalName: string; isCountry: boolean };
+      hit: { ids: string[]; canonicalName: string; isCountry: boolean; spaceIds?: string[] };
     } | null = null;
     for (let len = Math.min(3, qualifierTokens.length); len >= 1 && !matchedSpan; len--) {
       const span = qualifierTokens.slice(0, len).join(' ');

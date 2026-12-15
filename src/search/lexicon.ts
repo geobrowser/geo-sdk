@@ -602,6 +602,17 @@ export const SUBCITY_PARENT_REGION: Readonly<Record<string, readonly string[]>> 
   hollywood: ['los angeles', 'california'],
   'santa monica': ['los angeles', 'california'],
   'beverly hills': ['los angeles', 'california'],
+  dogpatch: ['san francisco', 'california'],
+  'mission district': ['san francisco', 'california'],
+  'north beach': ['san francisco', 'california'],
+  'hayes valley': ['san francisco', 'california'],
+  'potrero hill': ['san francisco', 'california'],
+  'russian hill': ['san francisco', 'california'],
+  'pacific heights': ['san francisco', 'california'],
+  chinatown: ['san francisco', 'new york', 'london'],
+  'le marais': ['paris', 'france'],
+  harlem: ['new york', 'nyc', 'manhattan'],
+  astoria: ['new york', 'nyc', 'queens'],
 };
 
 /**

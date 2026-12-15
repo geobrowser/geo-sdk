@@ -4,7 +4,7 @@
  *
  * Uses `BoundedTtlCache` + `SingleflightGroup` (zero unbounded module-level Maps).
  */
-import { expandQualifierMorphology, isEditDistanceAtMostOne, NON_PLACE_MODIFIER_WORDS, normalizeLocationSync, normalizePhrase, stemEnglishWord, UNAMBIGUOUS_GEO_ABBR, } from './lexicon';
+import { expandQualifierMorphology, isEditDistanceAtMostOne, NON_PLACE_MODIFIER_WORDS, normalizeLocationSync, normalizePhrase, SUBCITY_PARENT_REGION, stemEnglishWord, UNAMBIGUOUS_GEO_ABBR, } from './lexicon';
 import { BoundedTtlCache, SingleflightGroup } from './state-machines';
 /**
  * Bounded, instance-owned gazetteer cache store (replaces module-global Maps).
@@ -156,10 +156,12 @@ export function resolvePlaceFromCacheSync(phrase, entries, limit = 8) {
         const best = exactMatches[0];
         const canonicalName = best.name.replace(/,.*$/, '').replace(/\s*\([^)]+\)\s*$/, '').trim();
         const isCountry = exactMatches.some(m => m.isCountry);
+        const spaceIds = [...new Set(exactMatches.map(m => m.spaceId).filter((s) => Boolean(s)))];
         return {
             ids: [...new Set(exactMatches.map(m => m.id))].slice(0, limit),
             canonicalName,
             isCountry,
+            ...(spaceIds.length > 0 ? { spaceIds } : {}),
         };
     }
     if (!/\s/.test(clean) && clean.length >= 2 && clean.length <= 8) {
@@ -174,10 +176,17 @@ export function resolvePlaceFromCacheSync(phrase, entries, limit = 8) {
                     ...sameCanon.map(e => e.id),
                 ]),
             ];
+            const spaceIds = [
+                ...new Set([
+                    ...abbr.map(a => a.spaceId).filter((s) => Boolean(s)),
+                    ...sameCanon.map(e => e.spaceId).filter((s) => Boolean(s)),
+                ]),
+            ];
             return {
                 ids: allIds.slice(0, limit),
                 canonicalName,
                 isCountry: sameCanon.some(e => e.isCountry) || Boolean(abbr[0].isCountry),
+                ...(spaceIds.length > 0 ? { spaceIds } : {}),
             };
         }
         const expandedAbbr = UNAMBIGUOUS_GEO_ABBR[clean.toLowerCase()];
@@ -188,10 +197,12 @@ export function resolvePlaceFromCacheSync(phrase, entries, limit = 8) {
                 return normalizePhrase(base) === normExp || normalizePhrase(e.name) === normExp;
             });
             if (matched.length > 0) {
+                const spaceIds = [...new Set(matched.map(m => m.spaceId).filter((s) => Boolean(s)))];
                 return {
                     ids: [...new Set(matched.map(m => m.id))].slice(0, limit),
                     canonicalName: expandedAbbr,
                     isCountry: matched.some(m => m.isCountry),
+                    ...(spaceIds.length > 0 ? { spaceIds } : {}),
                 };
             }
         }
@@ -226,10 +237,15 @@ export function refineIntentWithLiveDictionaries(opts) {
             if (hit && hit.canonicalName)
                 return hit;
         }
-        const abbr = UNAMBIGUOUS_GEO_ABBR[span.trim().toLowerCase()];
+        const lowSpan = span.trim().toLowerCase();
+        const abbr = UNAMBIGUOUS_GEO_ABBR[lowSpan];
         if (abbr) {
             const norm = normalizeLocationSync(abbr);
             return { ids: [], canonicalName: norm.canonicalName, isCountry: norm.isCountry };
+        }
+        if (SUBCITY_PARENT_REGION[lowSpan]) {
+            const titled = lowSpan.replace(/\b[a-z]/g, ch => ch.toUpperCase());
+            return { ids: [], canonicalName: titled, isCountry: false };
         }
         return null;
     };

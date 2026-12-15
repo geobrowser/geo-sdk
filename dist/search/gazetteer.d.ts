@@ -13,6 +13,7 @@ export interface PlaceAuthorityEntry {
     readonly views: number;
     readonly isDestination: boolean;
     readonly isCountry?: boolean;
+    readonly spaceId?: string;
 }
 export interface CachedSpaceTreeSnapshot {
     readonly spaceNameById: ReadonlyMap<string, string>;
@@ -54,6 +55,7 @@ export declare function resolvePlaceFromCacheSync(phrase: string, entries: reado
     ids: string[];
     canonicalName: string;
     isCountry: boolean;
+    spaceIds?: string[];
 } | null;
 /**
  * Pure 0ms pre-nominal entity/location/food slot-filling backed by warmed Place & Food lexicons.
@@ -69,6 +71,7 @@ export declare function refineIntentWithLiveDictionaries(opts: {
         ids: string[];
         canonicalName: string;
         isCountry: boolean;
+        spaceIds?: string[];
     } | null;
 };
 //# sourceMappingURL=gazetteer.d.ts.map
