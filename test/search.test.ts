@@ -437,10 +437,11 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
         liveGraph: buildLiveOntologyGraphFromSchema(mockSchema),
       });
       expect(reconciled[0]?.id).toBe(orgId);
-      // Umbrella supertype (`Organization`) expands on wire, while concrete app-backed leaf (`Film`) stays len=1!
-      expect(expandPushdownTypeIds(graph, reconciled, 16)).toEqual([companyId, nonprofitId, orgId]);
+      // Umbrella supertype (`Organization`) expands on wire when complete (`<= max`), skips truncated pushdown when `> max`, and concrete app-backed leaf (`Film`) stays len=1!
+      expect(expandPushdownTypeIds(graph, reconciled, 8)).toEqual([companyId, nonprofitId, orgId]);
+      expect(expandPushdownTypeIds(graph, reconciled, 2)).toEqual([]);
       const filmType = ontology.typesByPhrase.get('film')![0]!;
-      expect(expandPushdownTypeIds(graph, [filmType], 16)).toEqual([filmType.id]);
+      expect(expandPushdownTypeIds(graph, [filmType], 8)).toEqual([filmType.id]);
 
       // Q020 fix: "Van Gogh famous paintings" -> 0ms creatorPhrase + CONTAINS (not exact `= "Van Gogh"`)
       const artSeed: OntologySeed = {

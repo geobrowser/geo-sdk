@@ -623,7 +623,7 @@ export function expandTypeIdsWithSubtypes(
 export function expandPushdownTypeIds(
   graph: LiveOntologyGraph | null,
   preferredTypes: readonly IndexedOntologyType[],
-  max = 16,
+  max = 8,
   _ontology?: DynamicOntologyIndex
 ): string[] {
   if (preferredTypes.length === 0) return [];
@@ -631,14 +631,22 @@ export function expandPushdownTypeIds(
   for (const t of preferredTypes) {
     const norm = safeNormHex(t.id);
     if (!norm) continue;
-    out.add(norm);
     if (graph && t.appIds.length === 0) {
-      for (const subId of expandTypeIdsWithSubtypes(graph, [norm], max)) {
+      const closure = expandTypeIdsWithSubtypes(graph, [norm], max + 1);
+      // If an umbrella supertype has more than `max` subtypes (e.g. `Organization` -> 52 subtypes),
+      // pushing down a truncated slice both silently drops valid subtypes and exceeds GeoDB's
+      // multi-space search Claim budget (`8 spaces * 16 types -> 503 ResourceExhausted`).
+      // Returning `[]` runs unfiltered hybrid search in ~115ms while client-side `isSubtypeOrSame`
+      // evaluates all 52 subtypes in 0ms.
+      if (closure.length > max) return [];
+      for (const subId of closure) {
         out.add(subId);
-        if (out.size >= max) break;
+        if (out.size > max) return [];
       }
+      continue;
     }
-    if (out.size >= max) break;
+    out.add(norm);
+    if (out.size > max) return [];
   }
   return [...out].sort();
 }
