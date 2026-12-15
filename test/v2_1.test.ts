@@ -211,7 +211,7 @@ describe('@geoprotocol/geo-sdk v2.1.0 APIs', () => {
     expect(refused).toBeNull();
   });
 
-  test('v2.2.0 billing.getUsage, media.upload (with 402 auto-retry), and media.presign', async () => {
+  test('v2.2.0 billing.getUsage, files.upload (with 402 auto-retry), and files.presign', async () => {
     let uploadAttempts = 0;
     const seen: { method: string; url: string; contentType: string | null; payment: string | null }[] = [];
     const client = createGeoClient({
@@ -251,7 +251,7 @@ describe('@geoprotocol/geo-sdk v2.1.0 APIs', () => {
             daily: [{ day: '2026-12-11', units: 125, requests: 12 }],
           });
         }
-        if (url.endsWith('/v1/media/upload')) {
+        if (url.endsWith('/v1/files/upload')) {
           uploadAttempts += 1;
           if (!headers.get('payment-signature')) {
             return Response.json(
@@ -265,7 +265,7 @@ describe('@geoprotocol/geo-sdk v2.1.0 APIs', () => {
                     maxAmountRequired: '20000000',
                     asset: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
                     payTo: '0x3Ed6F949129f60F921b4b41C6665D40AF6302526',
-                    resource: '/v1/media/upload',
+                    resource: '/v1/files/upload',
                   },
                 ],
               },
@@ -281,7 +281,7 @@ describe('@geoprotocol/geo-sdk v2.1.0 APIs', () => {
             costUnits: 10,
           });
         }
-        if (url.endsWith('/v1/media/presign')) {
+        if (url.endsWith('/v1/files/presign')) {
           return Response.json({
             blake3: 'b'.repeat(64),
             ref: `blake3:${'b'.repeat(64)}`,
@@ -307,7 +307,7 @@ describe('@geoprotocol/geo-sdk v2.1.0 APIs', () => {
     expect(usage.byCategory.media).toBe(10);
     expect(usage.daily[0]?.day).toBe('2026-12-11');
 
-    const uploaded = await client.media.upload(
+    const uploaded = await client.files.upload(
       new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
       { contentType: 'image/png' }
     );
@@ -317,7 +317,7 @@ describe('@geoprotocol/geo-sdk v2.1.0 APIs', () => {
     expect(seen[1]?.contentType).toBe('image/png');
     expect(seen[2]?.payment).toBe('signed_x402_proof_for_media');
 
-    const presigned = await client.media.presign({
+    const presigned = await client.files.presign({
       blake3: 'b'.repeat(64),
       size: 2097152,
       contentType: 'image/webp',

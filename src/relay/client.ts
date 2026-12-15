@@ -37,10 +37,10 @@ import type {
   GeoGqlQueryResponse,
   GeoGqlQuerySuccess,
   GeoGraphEditV1,
-  GeoMediaPresignInput,
-  GeoMediaPresignResult,
-  GeoMediaUploadInput,
-  GeoMediaUploadResult,
+  GeoFilePresignInput,
+  GeoFilePresignResult,
+  GeoFileUploadInput,
+  GeoFileUploadResult,
   GeoObjectFinalizeResult,
   GeoObjectUploadGrant,
   GeoOntologySchema,
@@ -461,18 +461,18 @@ export interface GeoClient {
     ): Promise<GeoX402TopUpResult>;
   };
 
-  readonly media: {
-    /** Metered content-addressed BLAKE3 upload to Cloudflare R2 (`POST /v1/media/upload`). */
+  readonly files: {
+    /** Metered content-addressed BLAKE3 upload to Cloudflare R2 (`POST /v1/files/upload`). */
     upload(
       bytes: Uint8Array,
-      input: GeoMediaUploadInput,
+      input: GeoFileUploadInput,
       options?: GeoRequestOptions
-    ): Promise<GeoMediaUploadResult>;
-    /** Metered SigV4 presigned R2 PUT URL for large files up to 100 MiB (`POST /v1/media/presign`). */
+    ): Promise<GeoFileUploadResult>;
+    /** Metered SigV4 presigned R2 PUT URL for large files up to 100 MiB (`POST /v1/files/presign`). */
     presign(
-      input: GeoMediaPresignInput,
+      input: GeoFilePresignInput,
       options?: GeoRequestOptions
-    ): Promise<GeoMediaPresignResult>;
+    ): Promise<GeoFilePresignResult>;
   };
 
   readonly apiKeys: {
@@ -1310,12 +1310,12 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
       },
     },
 
-    media: {
+    files: {
       async upload(bytes, input, options) {
         const body = new Uint8Array(bytes.byteLength);
         body.set(bytes);
         const query = input.dedup ? { dedup: true } : undefined;
-        const { response, url } = await executeFetch('/v1/media/upload', {
+        const { response, url } = await executeFetch('/v1/files/upload', {
           method: 'POST',
           query,
           body,
@@ -1333,7 +1333,7 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
           }
           const sig = await config.onPaymentRequired(challenge, {
             url,
-            path: '/v1/media/upload',
+            path: '/v1/files/upload',
             method: 'POST',
           });
           if (sig) {
@@ -1343,12 +1343,12 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
         }
         const text = await response.text().catch(() => '');
         if (!response.ok) {
-          throw new GeoRelayError(response.status, 'media_upload_failed', { message: text });
+          throw new GeoRelayError(response.status, 'file_upload_failed', { message: text });
         }
-        return JSON.parse(text) as GeoMediaUploadResult;
+        return JSON.parse(text) as GeoFileUploadResult;
       },
       presign(input, options) {
-        return requestJson<GeoMediaPresignResult>('/v1/media/presign', {
+        return requestJson<GeoFilePresignResult>('/v1/files/presign', {
           method: 'POST',
           body: input,
           options,

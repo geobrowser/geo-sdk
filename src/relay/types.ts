@@ -158,12 +158,12 @@ export interface GeoBillingUsage {
   readonly daily: readonly GeoBillingUsageDay[];
 }
 
-export interface GeoMediaUploadInput {
+export interface GeoFileUploadInput {
   readonly contentType: string;
   readonly dedup?: boolean;
 }
 
-export interface GeoMediaUploadResult {
+export interface GeoFileUploadResult {
   readonly blake3: string;
   readonly ref: string;
   readonly url: string;
@@ -173,13 +173,13 @@ export interface GeoMediaUploadResult {
   readonly deduplicated: boolean;
 }
 
-export interface GeoMediaPresignInput {
+export interface GeoFilePresignInput {
   readonly blake3: string;
   readonly size: number;
   readonly contentType: string;
 }
 
-export interface GeoMediaPresignResult {
+export interface GeoFilePresignResult {
   readonly uploadUrl: string;
   readonly method: 'PUT';
   readonly headers: Readonly<Record<string, string>>;

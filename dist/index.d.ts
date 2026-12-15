@@ -2,7 +2,7 @@
  * Unified `@geoprotocol/geo-sdk` entry point supporting both:
  *   - On-chain workflows: GRC-20 `Ops`, `personalSpace`, `daoSpace`, wallets, IPFS, ranks, networks
  *   - Off-chain Relay workflows: ISO GQL, GeoQL, hybrid/vector search, ontology, declarative edits,
- *     branches, change requests, media, billing, webhooks, MCP, and x402 payments.
+ *     branches, change requests, files, billing, webhooks, MCP, and x402 payments.
  */
 import { type Client, type CreateGeoClientParams } from './src/client.js';
 import { type GeoClient } from './src/relay/client.js';
