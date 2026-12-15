@@ -15,6 +15,7 @@
  */
 
 import { isValidHexId, normalizeHexId } from '../relay/identity.js';
+import { getCachedLiveOntologyGraph } from './ontology.js';
 import { CircuitBreaker, isAbortError } from './state-machines.js';
 
 export * from './gazetteer.js';
@@ -212,6 +213,7 @@ export async function queryRelaySemanticSearch(opts: {
       if (opts.mode === 'vector') embedBreaker.recordSuccess();
 
       const data = (await res.json()) as { results?: RelaySearchWireHit[] };
+      const liveGraph = getCachedLiveOntologyGraph();
       const out: RelaySemanticHit[] = [];
       for (const h of data.results ?? []) {
         const id = h.id && isValidHexId(h.id) ? normalizeHexId(h.id) : '';
@@ -224,7 +226,7 @@ export async function queryRelaySemanticSearch(opts: {
         const n = Math.max(typeIds.length, typeNames.length);
         for (let i = 0; i < n; i++) {
           const tid = typeIds[i] && isValidHexId(typeIds[i]!) ? normalizeHexId(typeIds[i]!) : '';
-          const tname = (typeNames[i] || '').trim();
+          const tname = (typeNames[i] || '').trim() || (tid ? (liveGraph?.typeNameById.get(tid) ?? '') : '');
           if (tid || tname) types.push({ id: tid, name: tname });
         }
         const rawScore = typeof h.score === 'number' && Number.isFinite(h.score) ? h.score : 0;

@@ -342,7 +342,13 @@ export function parseNaturalLanguageIntent(rawQuery: string, ontology: DynamicOn
     const prep = locMatch[1]!.toLowerCase();
     const candidate = locMatch[2].trim().replace(/[?!.,]+$/, '');
     if (!NON_GEOGRAPHIC_LOC_RE.test(candidate)) {
-      locationPhrase = candidate;
+      const orParts = /\s+or\s+/i.test(candidate)
+        ? candidate
+            .split(/\s+or\s+/i)
+            .map(p => p.trim())
+            .filter(p => p.length >= 2)
+        : [];
+      locationPhrase = orParts.length >= 2 ? orParts[0]! : candidate;
       isNearLocation = prep === 'near' || prep === 'around';
       isOriginLocation = prep === 'from';
     }
