@@ -352,7 +352,26 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
       limit: Math.max(20, limit * 2),
     });
     if (plans.length === 0) return [];
-    const gqlSpaces = [...new Set([...vectorSpaces, ...routedTypeSpaces])].slice(0, 12);
+    // Include target domain Spaces (top 4) plus Places (for location joins) and People (for creator joins)
+    // so cross-space `p.Name = $p0` / `c.Name = $p0` .pv seeks resolve cleanly in ~150-300ms!
+    const joinTargetSpaces: string[] = [];
+    if (intent.locationPhrase) {
+      for (const phrase of ['city', 'place', 'country']) {
+        for (const tid of liveGraph.typeIdsByPhrase.get(phrase) ?? []) {
+          const sid = liveGraph.typeSpaceIdsById.get(tid)?.[0];
+          if (sid) joinTargetSpaces.push(sid);
+        }
+      }
+    }
+    if (intent.creatorPhrase) {
+      for (const tid of liveGraph.typeIdsByPhrase.get('person') ?? []) {
+        const sid = liveGraph.typeSpaceIdsById.get(tid)?.[0];
+        if (sid) joinTargetSpaces.push(sid);
+      }
+    }
+    const gqlSpaces = [
+      ...new Set([...(isScoped ? explicitSpaces : routedTypeSpaces).slice(0, 4), ...joinTargetSpaces]),
+    ].slice(0, 6);
     if (gqlSpaces.length === 0) return [];
 
     const readCellText = (cell: SearchWireRawCell | undefined): string => {
