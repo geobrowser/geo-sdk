@@ -86,7 +86,8 @@ function readServerEnv(key: string): string {
 export async function queryRelaySemanticSearch(opts: {
   readonly query: string;
   readonly mode: 'vector' | 'hybrid' | 'bm25' | 'typeahead' | 'exact';
-  readonly spaceIds: readonly string[];
+  /** Optional space IDs. Omit or pass `[]` for global unscoped search (routed to the unified search node on Relay). */
+  readonly spaceIds?: readonly string[];
   readonly limit?: number;
   readonly typeId?: string;
   /** Optional multi-type filter (e.g. live Ontology subtype closure, up to 32 IDs). */
@@ -113,11 +114,11 @@ export async function queryRelaySemanticSearch(opts: {
   const query = opts.query.trim();
   const similarTo =
     opts.similarToEntityId && isValidHexId(opts.similarToEntityId) ? normalizeHexId(opts.similarToEntityId) : undefined;
-  const spaces = [...new Set(opts.spaceIds.filter(isValidHexId).map(s => normalizeHexId(s)))].slice(
+  const spaces = [...new Set((opts.spaceIds ?? []).filter(isValidHexId).map(s => normalizeHexId(s)))].slice(
     0,
     MAX_VECTOR_SPACES_PER_CALL * MAX_VECTOR_CHUNKS,
   );
-  if ((!query && !similarTo) || spaces.length === 0) return [];
+  if (!query && !similarTo) return [];
 
   const relayOrigin = (
     opts.relayOrigin ??
@@ -132,11 +133,17 @@ export async function queryRelaySemanticSearch(opts: {
   };
   if (relayToken) headers.authorization = `Bearer ${relayToken}`;
 
-  const numChunks = Math.ceil(spaces.length / MAX_VECTOR_SPACES_PER_CALL);
-  const chunks: string[][] = Array.from({ length: numChunks }, () => []);
-  for (let i = 0; i < spaces.length; i++) {
-    chunks[i % numChunks]!.push(spaces[i]!);
-  }
+  const chunks: string[][] =
+    spaces.length === 0
+      ? [[]]
+      : (() => {
+          const numChunks = Math.ceil(spaces.length / MAX_VECTOR_SPACES_PER_CALL);
+          const out: string[][] = Array.from({ length: numChunks }, () => []);
+          for (let i = 0; i < spaces.length; i++) {
+            out[i % numChunks]!.push(spaces[i]!);
+          }
+          return out;
+        })();
   const perChunkLimit = Math.min(32, Math.max(10, opts.limit ?? 18));
 
   const runChunk = async (chunkSpaces: string[]): Promise<RelaySemanticHit[]> => {
@@ -144,7 +151,7 @@ export async function queryRelaySemanticSearch(opts: {
     const body: Record<string, unknown> = {
       query,
       mode: opts.mode,
-      spaceIds: chunkSpaces,
+      ...(chunkSpaces.length > 0 ? { spaceIds: chunkSpaces } : {}),
       limit: perChunkLimit,
       hydrate: 'card',
       alignOntology: opts.alignOntology ?? true,
@@ -309,7 +316,7 @@ export async function queryRelaySemanticSearch(opts: {
 
         out.push({
           id,
-          space: space || chunkSpaces[0]!,
+          space: space || chunkSpaces[0] || '',
           spaceName: (h.spaceName || '').trim() || undefined,
           name,
           description: (h.description || '').trim() || undefined,

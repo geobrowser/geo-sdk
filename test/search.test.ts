@@ -1006,5 +1006,36 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
     });
     expect(capturedBody.similarToEntityId).toBe(seedId);
     expect(simHits[0]?.name).toBe('Arrival');
+
+    // queryRelaySemanticSearch supports unscoped global search (omitting spaceIds on the wire)
+    let unscopedBody: Record<string, unknown> = {};
+    const unscopedHits = await queryRelaySemanticSearch({
+      query: 'Los Angeles restaurants',
+      mode: 'bm25',
+      relayToken: 'test-token',
+      fetchImpl: (async (_url, init) => {
+        unscopedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                id: '55555555555545558555555555555555',
+                spaceId,
+                spaceName: 'Dining',
+                name: 'Bestia',
+                imageUrl: 'https://f.geobrowser.io/abc',
+                popularity: 120000,
+                score: 42.5,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }) as typeof fetch,
+    });
+    expect('spaceIds' in unscopedBody).toBe(false);
+    expect(unscopedHits[0]?.space).toBe(spaceId);
+    expect(unscopedHits[0]?.spaceName).toBe('Dining');
+    expect(unscopedHits[0]?.imageUrl).toBe('https://f.geobrowser.io/abc');
   });
 });
