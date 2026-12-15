@@ -374,7 +374,12 @@ export function refineIntentWithLiveDictionaries(opts: {
     }
   }
 
-  if (matchedTypes.length === 0 && locationPhrase && qualifierTokens.length > 0 && matchesFood(qualifierTokens)) {
+  const DISALLOWED_FOOD_LOC_PREFIXES = new Set([
+    'st', 'saint', 'san', 'santa', 'mount', 'mt', 'fort', 'ft', 'port', 'new', 'capital', 'prince', 'king', 'queen',
+  ]);
+  const hasCommaOrOfGuard = /,/.test(intent.rawQuery) || /\bof\b/i.test(intent.rawQuery);
+
+  if (!hasCommaOrOfGuard && matchedTypes.length === 0 && locationPhrase && qualifierTokens.length > 0 && matchesFood(qualifierTokens)) {
     const restType = ontology.typesByPhrase.get('restaurant')?.[0];
     if (restType) {
       matchedTypes = [restType];
@@ -382,11 +387,12 @@ export function refineIntentWithLiveDictionaries(opts: {
     }
   }
 
-  if (matchedTypes.length === 0 && !locationPhrase && qualifierTokens.length >= 2 && qualifierTokens.length <= 4) {
+  if (!hasCommaOrOfGuard && matchedTypes.length === 0 && !locationPhrase && qualifierTokens.length >= 2 && qualifierTokens.length <= 4) {
     const restType = ontology.typesByPhrase.get('restaurant')?.[0];
     if (restType) {
       for (let locLen = Math.min(2, qualifierTokens.length - 1); locLen >= 1; locLen--) {
         const locSpan = qualifierTokens.slice(0, locLen).join(' ');
+        if (DISALLOWED_FOOD_LOC_PREFIXES.has(locSpan.toLowerCase())) continue;
         const foodSpan = qualifierTokens.slice(locLen);
         if (!matchesFood(foodSpan)) continue;
         const hit = lookupPlaceSync(locSpan, true);

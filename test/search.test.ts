@@ -37,6 +37,7 @@ import {
   setCachedLiveOntologyGraphForTests,
   SingleflightGroup,
   splitHybridWaveContribution,
+  tokenize,
   warmLiveOntologyGraph,
 } from '../src/search';
 
@@ -548,6 +549,46 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
       }
       expect(searchCalls).toBe(10);
       expect(breaker.state).toBe('closed');
+
+      // Concatenated particle & phonetic normalization ("vangough" -> "van gogh") + C++ / C# token preservation
+      expect(normalizeCrossLingualQuery('vangough')).toBe('van gogh');
+      expect(normalizeCrossLingualQuery('vangough paintings')).toBe('van gogh paintings');
+      expect(tokenize('c++')).toEqual(['c++']);
+      expect(tokenize('C# vs F#')).toEqual(['c#', 'vs', 'f#']);
+
+      // Direct api.voyageai.com rerank model normalization ("voyage-rerank-2.5-lite" -> "rerank-2.5-lite")
+      let capturedRerankModel = '';
+      await rerankCandidatesWithVoyage({
+        query: 'cozy sci-fi books',
+        candidates: [
+          { id: '1', name: 'Dune', primaryType: 'Book', description: 'Desert epic', score: 10 },
+          { id: '2', name: 'Wayfarers', primaryType: 'Book', description: 'Cozy crew', score: 9 },
+        ],
+        apiKey: 'pa-test',
+        fetchImpl: (async (_url, init) => {
+          capturedRerankModel = (JSON.parse(String(init?.body ?? '{}')) as { model?: string }).model ?? '';
+          return new Response(JSON.stringify({ data: [{ index: 1, relevance_score: 0.8 }, { index: 0, relevance_score: 0.4 }] }), { status: 200 });
+        }) as typeof fetch,
+      });
+      expect(capturedRerankModel).toBe('rerank-2.5-lite');
+
+      // Gazetteer guards: never turn "Paris, Texas", "capital of Japan", or "st. john" into Restaurant queries
+      const poisonedFood = new Set(['texas', 'japan', 'john', 'sushi']);
+      const placeList = [
+        { id: 'p1', name: 'Paris', views: 500_000, isDestination: true, isCountry: false },
+        { id: 'p2', name: 'Capital', views: 10_000, isDestination: false, isCountry: false },
+        { id: 'p3', name: 'St', views: 5_000, isDestination: false, isCountry: false },
+      ];
+      for (const safeQ of ['Paris, Texas', 'capital of Japan', 'st. john']) {
+        const baseI = parseNaturalLanguageIntent(safeQ, ontology);
+        const ref = refineIntentWithLiveDictionaries({
+          intent: baseI,
+          ontology,
+          placeEntries: placeList,
+          foodLexicon: poisonedFood,
+        });
+        expect(ref.intent.matchedTypes).toEqual([]);
+      }
     } finally {
       setCachedLiveOntologyGraphForTests(null);
     }

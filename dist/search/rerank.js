@@ -52,7 +52,10 @@ export async function rerankCandidatesWithVoyage(opts) {
     });
     const f = opts.fetchImpl ?? fetch;
     const endpoint = (opts.endpoint ?? readServerEnv('VOYAGE_RERANK_ENDPOINT')) || 'https://api.voyageai.com/v1/rerank';
-    const model = (opts.model ?? readServerEnv('VOYAGE_RERANK_MODEL')) || 'voyage-rerank-2.5-lite';
+    const rawModel = (opts.model ?? readServerEnv('VOYAGE_RERANK_MODEL')) || 'rerank-2.5-lite';
+    const model = endpoint.includes('api.voyageai.com') && rawModel.startsWith('voyage-')
+        ? rawModel.slice('voyage-'.length)
+        : rawModel;
     const timeoutSignal = AbortSignal.timeout(opts.timeoutMs ?? 450);
     const requestSignal = opts.signal ? AbortSignal.any([opts.signal, timeoutSignal]) : timeoutSignal;
     try {

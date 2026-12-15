@@ -47,10 +47,12 @@ export function normalizePhrase(raw) {
         .toLowerCase()
         .normalize('NFKD')
         .replace(/[\u0300-\u036f]/g, '')
+        .replace(/\b([a-z])(\+\+|#)(?=\s|$|[^a-z0-9+#])/g, (_, ch, sym) => `${ch}${sym === '++' ? 'plusplus' : 'sharp'}`)
         .replace(/[^a-z0-9\s]/g, ' ')
         .split(/\s+/)
         .filter(Boolean)
-        .map(stemEnglishWord)
+        .map(w => w.replace(/^(c|g)plusplus$/, '$1++').replace(/^(c|f)sharp$/, '$1#'))
+        .map(w => (/[+#]$/.test(w) ? w : stemEnglishWord(w)))
         .join(' ');
 }
 export function tokenize(text) {
@@ -58,8 +60,10 @@ export function tokenize(text) {
         .toLowerCase()
         .normalize('NFKD')
         .replace(/[\u0300-\u036f]/g, '')
+        .replace(/\b([a-z])(\+\+|#)(?=\s|$|[^a-z0-9+#])/g, (_, ch, sym) => `${ch}${sym === '++' ? 'plusplus' : 'sharp'}`)
         .replace(/[^a-z0-9\s]/g, ' ')
         .split(/\s+/)
+        .map(w => w.replace(/^(c|g)plusplus$/, '$1++').replace(/^(c|f)sharp$/, '$1#'))
         .filter(t => t.length >= 2);
 }
 /**
@@ -531,6 +535,12 @@ export function normalizeCrossLingualQuery(raw) {
             .trim();
     }
     return q
+        .replace(/\bvan\s*gough\b/gi, 'van gogh')
+        .replace(/\bvangogh\b/gi, 'van gogh')
+        .replace(/\bdavinci\b/gi, 'da vinci')
+        .replace(/\bdeniro\b/gi, 'de niro')
+        .replace(/\blecorbusier\b/gi, 'le corbusier')
+        .replace(/\bdeltoro\b/gi, 'del toro')
         .replace(/\brestaurantes\s+en\b/gi, 'restaurants in')
         .replace(/\brestaurants\s+[àa](?=\s|$)/gi, 'restaurants in')
         .replace(/\bristoranti\s+a\b/gi, 'restaurants in')
@@ -583,6 +593,9 @@ export const SUBCITY_PARENT_REGION = {
     hollywood: ['los angeles', 'california'],
     'santa monica': ['los angeles', 'california'],
     'beverly hills': ['los angeles', 'california'],
+    'silver lake': ['los angeles', 'california'],
+    'echo park': ['los angeles', 'california'],
+    'venice beach': ['los angeles', 'california'],
     dogpatch: ['san francisco', 'california'],
     'mission district': ['san francisco', 'california'],
     'north beach': ['san francisco', 'california'],
@@ -592,6 +605,9 @@ export const SUBCITY_PARENT_REGION = {
     'pacific heights': ['san francisco', 'california'],
     chinatown: ['san francisco', 'new york', 'london'],
     'le marais': ['paris', 'france'],
+    'notting hill': ['london', 'england', 'united kingdom'],
+    westminster: ['london', 'england', 'united kingdom'],
+    camden: ['london', 'england', 'united kingdom'],
     harlem: ['new york', 'nyc', 'manhattan'],
     astoria: ['new york', 'nyc', 'queens'],
 };
