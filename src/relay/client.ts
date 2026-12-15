@@ -30,9 +30,7 @@ import type {
   GeoEntitiesCrossSpaceBatchResponse,
   GeoEntityCard,
   GeoFetchLike,
-  GeoGeoqlQueryInput,
   GeoGeoqlQueryResponse,
-  GeoGqlQueryInput,
   GeoGqlQueryRefusal,
   GeoGqlQueryResponse,
   GeoGqlQuerySuccess,
@@ -45,6 +43,7 @@ import type {
   GeoObjectUploadGrant,
   GeoOntologySchema,
   GeoPublicSpacesResponse,
+  GeoQueryOptions,
   GeoRateLimitInfo,
   GeoRequestOptions,
   GeoRow,
@@ -55,8 +54,8 @@ import type {
   GeoSetAgentCapInput,
   GeoSetAgentCapResponse,
   GeoSpaceAccess,
-  GeoSpaceEditSubmitInput,
-  GeoSpaceEditSubmitResult,
+  GeoSpaceEditPublishInput,
+  GeoSpaceEditPublishResult,
   GeoSpaceSchema,
   GeoSubscribeEvent,
   GeoSubscribeInput,
@@ -286,20 +285,20 @@ export interface GeoClient {
   /** Canonical Geo Ontology schema (`GET /v1/knowledge/ontology`, including 534+ Types & `subtypeOf` DAG). */
   ontology(options?: GeoRequestOptions): Promise<GeoOntologySchema>;
   /**
-   * Executes a parameterized ISO GQL (`{ query }`) or GeoQL (`{ doc }`) query over 1..32 spaces.
+   * Executes a parameterized ISO GQL (default) or GeoQL (`language: 'geoql'`) query over 1..32 spaces.
    */
   query(
-    input: GeoGqlQueryInput & { doc?: never },
-    options?: GeoRequestOptions
-  ): Promise<GeoGqlQueryResponse>;
-  query(
-    input: GeoGeoqlQueryInput & { query?: never },
-    options?: GeoRequestOptions
+    query: string,
+    options: GeoQueryOptions & { readonly language: 'geoql' }
   ): Promise<GeoGeoqlQueryResponse>;
+  query(
+    query: string,
+    options: GeoQueryOptions & { readonly language?: 'gql' }
+  ): Promise<GeoGqlQueryResponse>;
   /** Async generator paginating through all rows of an ISO GQL query via `nextCursor`. */
   iterate(
-    input: GeoGqlQueryInput,
-    options?: GeoRequestOptions
+    query: string,
+    options: GeoQueryOptions & { readonly language?: 'gql' }
   ): AsyncIterable<GeoGqlQuerySuccess['rows'][number]>;
   rows(
     spaceId: string,
@@ -381,12 +380,12 @@ export interface GeoClient {
   };
 
   readonly edits: {
-    /** 1-call idempotent write: forks, applies edit, saves, and merges or opens an edit proposal. */
-    submit(
+    /** 1-call idempotent publish: forks, applies edit, saves, and merges (or proposes if review is required). */
+    publish(
       spaceId: string,
-      input: GeoSpaceEditSubmitInput,
+      input: GeoSpaceEditPublishInput,
       options?: GeoRequestOptions
-    ): Promise<GeoSpaceEditSubmitResult>;
+    ): Promise<GeoSpaceEditPublishResult>;
     /** Proposes a saved branch for review in its target space. */
     propose(
       branchId: string,
@@ -745,52 +744,59 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
       return requestJson<GeoOntologySchema>('/v1/knowledge/ontology', { options });
     },
 
-    query(
-      input: (GeoGqlQueryInput & { doc?: never }) | (GeoGeoqlQueryInput & { query?: never }),
-      options?: GeoRequestOptions
-    ): Promise<any> {
-      const spaceIds = input.spaceIds?.length
-        ? input.spaceIds.map(id => normalizeHexId(id, 'spaceId'))
-        : input.spaceId
-          ? [normalizeHexId(input.spaceId, 'spaceId')]
+    query(query: string, options: GeoQueryOptions): Promise<any> {
+      const spaceIds = options.spaceIds?.length
+        ? options.spaceIds.map(id => normalizeHexId(id, 'spaceId'))
+        : options.spaceId
+          ? [normalizeHexId(options.spaceId, 'spaceId')]
           : [];
       if (spaceIds.length === 0) {
         throw new Error('query requires spaceId or non-empty spaceIds');
       }
-      if ('doc' in input && typeof input.doc === 'string') {
+      const reqOpts: GeoRequestOptions = {
+        bearer: options.bearer,
+        headers: options.headers,
+        signal: options.signal,
+        timeoutMs: options.timeoutMs,
+        paymentSignature: options.paymentSignature,
+        idempotencyKey: options.idempotencyKey,
+        ifNoneMatch: options.ifNoneMatch,
+        next: options.next,
+      };
+      if (options.language === 'geoql') {
         return requestJson<GeoGeoqlQueryResponse>('/v1/knowledge/geoql', {
           method: 'POST',
-          query: input.explain ? { dryRun: true } : undefined,
+          query: options.explain ? { dryRun: true } : undefined,
           body: {
             spaceIds,
-            doc: input.doc,
-            ...(input.params ? { params: input.params } : {}),
-            ...(input.limit !== undefined ? { limit: input.limit } : {}),
-            ...(input.cursor ? { cursor: input.cursor } : {}),
-            ...(input.explain ? { explain: true } : {}),
+            doc: query,
+            ...(options.params ? { params: options.params } : {}),
+            ...(options.limit !== undefined ? { limit: options.limit } : {}),
+            ...(options.cursor ? { cursor: options.cursor } : {}),
+            ...(options.explain ? { explain: true } : {}),
           },
-          options,
+          options: reqOpts,
         });
       }
       return requestJson<GeoGqlQueryResponse>('/v1/knowledge/query', {
         method: 'POST',
-        query: input.explain ? { dryRun: true } : undefined,
+        query: options.explain ? { dryRun: true } : undefined,
         body: {
           spaceIds,
-          query: (input as GeoGqlQueryInput).query,
-          ...(input.params ? { params: input.params } : {}),
-          ...(input.limit !== undefined ? { limit: input.limit } : {}),
-          ...(input.cursor ? { cursor: input.cursor } : {}),
-          ...(input.explain ? { explain: true } : {}),
+          query,
+          ...(options.params ? { params: options.params } : {}),
+          ...(options.limit !== undefined ? { limit: options.limit } : {}),
+          ...(options.cursor ? { cursor: options.cursor } : {}),
+          ...(options.explain ? { explain: true } : {}),
         },
-        options,
+        options: reqOpts,
       });
     },
 
-    async *iterate(input, options) {
-      let cursor = input.cursor;
+    async *iterate(query, options) {
+      let cursor = options.cursor;
       while (true) {
-        const res = await this.query({ ...input, cursor }, options);
+        const res = await this.query(query, { ...options, language: 'gql', cursor });
         if (isGeoQueryRefusal(res)) throw new GeoQueryRefusalError(res);
         for (const row of res.rows) yield row;
         if (!res.hasMore || !res.nextCursor) break;
@@ -1115,10 +1121,10 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
     },
 
     edits: {
-      submit(spaceId, input, options) {
+      publish(spaceId, input, options) {
         const sid = normalizeHexId(spaceId, 'spaceId');
         const idempotencyKey = options?.idempotencyKey ?? randomUuidHex();
-        return requestJson<GeoSpaceEditSubmitResult>(`/v1/knowledge/spaces/${sid}/edits`, {
+        return requestJson<GeoSpaceEditPublishResult>(`/v1/knowledge/spaces/${sid}/edits`, {
           method: 'POST',
           body: input,
           options: { ...options, idempotencyKey },

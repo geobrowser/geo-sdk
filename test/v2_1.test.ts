@@ -146,7 +146,7 @@ describe('@geoprotocol/geo-sdk v2.1.0 APIs', () => {
     });
     expect(calls[1]?.method).toBe('POST');
 
-    await client.query({ spaceId: SPACE_A, query: 'MATCH (n) RETURN n.Name LIMIT 5', explain: true });
+    await client.query('MATCH (n) RETURN n.Name LIMIT 5', { spaceId: SPACE_A, explain: true });
     expect(calls[2]?.url).toContain('dryRun=true');
 
     const events: { event: string; seq?: number }[] = [];
@@ -392,7 +392,7 @@ describe('@geoprotocol/geo-sdk v2.1.0 APIs', () => {
     });
     expect(createdKey.token).toBe('geo_agt_testkey123');
 
-    const editRes = await client.edits.submit(SPACE_A, {
+    const editRes = await client.edits.publish(SPACE_A, {
       edit: { version: 'geo-graph-edit/v1', ops: [] },
       title: 'Update stats',
     });

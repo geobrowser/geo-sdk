@@ -142,16 +142,15 @@ describe('createGeoClient Relay transport & endpoints', () => {
     const schema = await client.spaces.schema(SPACE_ID);
     expect(schema.spaceId).toBe(SPACE_ID);
 
-    const gql = await client.query({
+    const gql = await client.query('MATCH (n) RETURN n.Name AS name LIMIT 5', {
       spaceId: SPACE_ID,
-      query: 'MATCH (n) RETURN n.Name AS name LIMIT 5',
       params: { target: geoRef(ENTITY_ID) },
     });
     expect('rows' in gql && gql.rowCount).toBe(1);
 
-    const geoql = await client.query({
+    const geoql = await client.query('.{ .version = 1, .select = .{ .types = .{ .field = "types" } } }', {
       spaceId: SPACE_ID,
-      doc: '.{ .version = 1, .select = .{ .types = .{ .field = "types" } } }',
+      language: 'geoql',
     });
     expect('pages' in geoql && geoql.pages[0]?.rowCount).toBe(1);
 
@@ -269,7 +268,7 @@ describe('createGeoClient Relay transport & endpoints', () => {
       }),
     });
 
-    const res = await client.query({ spaceId: SPACE_ID, query: 'MATCH (n) RETURN n.Name AS name LIMIT 5' });
+    const res = await client.query('MATCH (n) RETURN n.Name AS name LIMIT 5', { spaceId: SPACE_ID });
     expect(calls).toBe(2);
     expect('rows' in res && res.rowCount).toBe(1);
     expect(rateLimits[0]).toEqual({
@@ -295,7 +294,7 @@ describe('createGeoClient Relay transport & endpoints', () => {
     });
     let err402: unknown;
     try {
-      await unpaid.query({ spaceId: SPACE_ID, query: 'MATCH (n) RETURN n LIMIT 1' });
+      await unpaid.query('MATCH (n) RETURN n LIMIT 1', { spaceId: SPACE_ID });
     } catch (e) {
       err402 = e;
     }
@@ -441,18 +440,18 @@ describe('GeoQL entity dossier builder/decoder & async paginators', () => {
     });
 
     const names: string[] = [];
-    for await (const row of client.iterate({ spaceId: SPACE_ID, query: 'MATCH (n) RETURN n.Name AS name LIMIT 1' })) {
+    for await (const row of client.iterate('MATCH (n) RETURN n.Name AS name LIMIT 1', { spaceId: SPACE_ID })) {
       names.push(String(row.name));
     }
     expect(names).toEqual(['Kyoto', 'Osaka']);
     expect(pageCalls).toBe(2);
 
-    const refusal = await client.query({ spaceId: SPACE_ID, query: 'BAD' });
+    const refusal = await client.query('BAD', { spaceId: SPACE_ID });
     expect(isGeoQueryRefusal(refusal)).toBe(true);
 
     let thrown: unknown;
     try {
-      for await (const _row of client.iterate({ spaceId: SPACE_ID, query: 'BAD' })) {
+      for await (const _row of client.iterate('BAD', { spaceId: SPACE_ID })) {
         // should throw
       }
     } catch (e) {
@@ -480,7 +479,7 @@ describe('unified @geoprotocol/geo-sdk root (on-chain + off-chain)', () => {
     expect(typeof relay.iterate).toBe('function');
     expect(typeof relay.ontology).toBe('function');
     expect(typeof relay.branches.create).toBe('function');
-    expect(typeof relay.edits.submit).toBe('function');
+    expect(typeof relay.edits.publish).toBe('function');
     expect(typeof relay.edits.propose).toBe('function');
     expect(typeof relay.files.upload).toBe('function');
     expect(typeof relay.billing.getBalance).toBe('function');

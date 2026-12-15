@@ -23,9 +23,13 @@ const geo = createGeoClient({
 // Hybrid BM25 + Voyage-4 semantic search
 const hits = await geo.search({ query: 'restaurants in Tokyo', mode: 'hybrid', limit: 10 });
 
-// Parameterized ISO GQL & GeoQL
+// Parameterized ISO GQL (or pass `language: 'geoql'` for low-level GeoQL)
 const schema = await geo.ontology();
+const res = await geo.query('MATCH (n:Restaurant) RETURN n.Name AS name LIMIT 10', { spaceId });
 const rows = await geo.rows(spaceId, { typeId, properties: [namePropId] });
+
+// 1-call idempotent edit publish (or propose from a branch)
+await geo.edits.publish(spaceId, { edit: createEdit().entity('$x', e => e.name('Kyoto')).build(), title: 'Add Kyoto' });
 ```
 
 ### On-Chain: Personal Spaces, DAO Spaces, GRC-20 Ops & Wallets

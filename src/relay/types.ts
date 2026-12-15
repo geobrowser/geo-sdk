@@ -322,6 +322,19 @@ export interface GeoSpaceAccess {
 
 export type GeoGqlParamScalar = boolean | number | string;
 
+export type GeoQueryLanguage = 'gql' | 'geoql';
+
+export interface GeoQueryOptions extends GeoRequestOptions {
+  readonly spaceId?: string;
+  readonly spaceIds?: readonly string[];
+  readonly params?: Readonly<Record<string, GeoGqlParamScalar>>;
+  readonly limit?: number;
+  readonly cursor?: string;
+  readonly explain?: boolean;
+  /** Query language: `'gql'` (default, ISO GQL) or `'geoql'` (low-level GeoQL). */
+  readonly language?: GeoQueryLanguage;
+}
+
 export interface GeoGqlQueryInput {
   /** One space ID or 1..32 space IDs to query as a unified graph. */
   readonly spaceId?: string;
@@ -723,7 +736,7 @@ export interface GeoApiKeyCreated extends Omit<GeoApiKeySummary, 'revoked'> {
   readonly token: string;
 }
 
-export interface GeoSpaceEditSubmitInput {
+export interface GeoSpaceEditPublishInput {
   readonly edit: Record<string, unknown>;
   readonly title?: string;
   readonly description?: string;
@@ -731,7 +744,7 @@ export interface GeoSpaceEditSubmitInput {
   readonly publish?: boolean;
 }
 
-export interface GeoSpaceEditSubmitResult {
+export interface GeoSpaceEditPublishResult {
   readonly mode: 'merged' | 'change_request';
   readonly spaceId: string;
   readonly branchId: string;

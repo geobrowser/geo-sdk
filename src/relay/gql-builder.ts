@@ -252,7 +252,7 @@ export function parseOrderSpec(raw?: string | GeoGqlOrderSpec): GeoGqlOrderSpec 
 
 /**
  * Compiles a Space App typed rows/collection request into a parameterized ISO GQL query suitable
- * for `client.query({ spaceIds, query, params, limit, cursor })`.
+ * for `client.query(query, { spaceIds, params, limit, cursor })`.
  */
 export function buildRowsGql(input: BuildRowsGqlInput): BuiltRowsGql {
   const typeHex = normalizeHexId(input.typeId, 'typeId');
