@@ -15,8 +15,8 @@ import {
   extractNegatedTerms,
   isEditDistanceAtMostOne,
   normalizePhrase,
-  stemEnglishWord,
   SURNAME_PARTICLES,
+  stemEnglishWord,
   titleCaseName,
 } from './lexicon.js';
 import type { CreatorVerb, DynamicOntologyIndex, IndexedOntologyType } from './ontology.js';
@@ -120,11 +120,56 @@ export interface SingleShotSemanticPlan {
 }
 
 export const SUPERLATIVE_AND_FILLER_WORDS: ReadonlySet<string> = new Set([
-  'the', 'a', 'an', 'of', 'in', 'on', 'for', 'to', 'and', 'or', 'with', 'by', 'from', 'about',
-  'at', 'near', 'around', 'across', 'throughout', 'best', 'top', 'great', 'greatest', 'famous',
-  'iconic', 'popular', 'notable', 'classic', 'essential', 'good', 'amazing', 'must', 'visit',
-  'recommended', 'award', 'winning', 'acclaimed', 'legendary', 'most', 'what', 'which', 'where',
-  'who', 'are', 'is', 'some', 'find', 'show', 'me', 'list',
+  'the',
+  'a',
+  'an',
+  'of',
+  'in',
+  'on',
+  'for',
+  'to',
+  'and',
+  'or',
+  'with',
+  'by',
+  'from',
+  'about',
+  'at',
+  'near',
+  'around',
+  'across',
+  'throughout',
+  'best',
+  'top',
+  'great',
+  'greatest',
+  'famous',
+  'iconic',
+  'popular',
+  'notable',
+  'classic',
+  'essential',
+  'good',
+  'amazing',
+  'must',
+  'visit',
+  'recommended',
+  'award',
+  'winning',
+  'acclaimed',
+  'legendary',
+  'most',
+  'what',
+  'which',
+  'where',
+  'who',
+  'are',
+  'is',
+  'some',
+  'find',
+  'show',
+  'me',
+  'list',
 ]);
 
 const AUTHORITY_TRIGGER_RE =
@@ -134,12 +179,39 @@ const NATURAL_LANGUAGE_TRIGGER_RE =
   /\b(best|top|greatest|famous|iconic|classic|essential|recommended|where|which|what|who|like|similar to|under|over|before|after|in the|for a|dishes|meals|recipes|restaurants|hotels|museums|albums|movies|films|books|novels|sites|houses|brands|bars|cafes|parks|trails|universities|buildings|paintings|games)\b/i;
 
 const GENERIC_VENUE_HEADS = new Set([
-  'shop', 'shops', 'bar', 'bars', 'place', 'places', 'spot', 'spots', 'house', 'houses', 'model', 'models',
+  'shop',
+  'shops',
+  'bar',
+  'bars',
+  'place',
+  'places',
+  'spot',
+  'spots',
+  'house',
+  'houses',
+  'model',
+  'models',
 ]);
 
 const SPECIFIC_SUBTYPE_SYNONYMS = new Set([
-  'temple', 'shrine', 'castle', 'palace', 'ruin', 'cathedral', 'skyscraper', 'tower', 'bridge',
-  'pizzeria', 'steakhouse', 'bakery', 'izakaya', 'roastery', 'brewery', 'anime', 'documentary', 'sculpture',
+  'temple',
+  'shrine',
+  'castle',
+  'palace',
+  'ruin',
+  'cathedral',
+  'skyscraper',
+  'tower',
+  'bridge',
+  'pizzeria',
+  'steakhouse',
+  'bakery',
+  'izakaya',
+  'roastery',
+  'brewery',
+  'anime',
+  'documentary',
+  'sculpture',
 ]);
 
 const NON_GEOGRAPHIC_LOC_RE =
@@ -148,10 +220,7 @@ const NON_GEOGRAPHIC_LOC_RE =
 /**
  * General English NL intent & constraint parser backed strictly by `DynamicOntologyIndex`.
  */
-export function parseNaturalLanguageIntent(
-  rawQuery: string,
-  ontology: DynamicOntologyIndex
-): ParsedNlIntent {
+export function parseNaturalLanguageIntent(rawQuery: string, ontology: DynamicOntologyIndex): ParsedNlIntent {
   const trimmed = rawQuery.trim();
   const lower = trimmed.toLowerCase();
   const rawWords = trimmed.split(/\s+/).filter(Boolean);
@@ -170,19 +239,21 @@ export function parseNaturalLanguageIntent(
     headSegment
       .replace(
         /^(?:(?:hey|hi|please)\s+)?(?:what(?:'s|s|\s+is|\s+are)|where(?:'s|s|\s+is|\s+are)|who\s+are|can\s+you\s+(?:recommend|suggest|find|show\s+me)|show\s+me|find\s+(?:me\s+)?|recommend\s+(?:me\s+)?|give\s+me)\s+(?:the\s+|some\s+|a\s+|an\s+)?(?:(?:really|super|very)\s+)?(?:(?:good|great|best|nice|awesome|cool|decent)\s+)?(?:place(?:s)?\s+to\s+(?:get|eat|try|grab|find)\s+|spot(?:s)?\s+(?:for|to\s+get)\s+)?/i,
-        ''
+        '',
       )
       .replace(/\b(?:where\s+to\s+eat|(?:best|good|top)\s+places?\s+to\s+eat|places?\s+to\s+eat)\b/gi, 'restaurants')
       .replace(/\b(?:where\s+to\s+drink|(?:best|good|top)\s+places?\s+to\s+drink|places?\s+to\s+drink)\b/gi, 'bars')
       .replace(/\b(?:where\s+to\s+stay|(?:best|good|top)\s+places?\s+to\s+stay|places?\s+to\s+stay)\b/gi, 'hotels')
       .replace(
         /\b(?:things?\s+to\s+do|what\s+to\s+do|places?\s+to\s+visit|what\s+to\s+see|must[\s-]+see(?:\s+places?|\s+sights?)?)\b/gi,
-        'landmarks'
+        'landmarks',
       )
       .replace(/\s+/g, ' ')
       .trim() || trimmed;
 
-  const simMatch = /\b(?:similar to|alternatives? to|like)\s+([\p{L}\p{N}][\p{L}\p{N}\s.'&:+-]{1,48})$/iu.exec(headSegment);
+  const simMatch = /\b(?:similar to|alternatives? to|like)\s+([\p{L}\p{N}][\p{L}\p{N}\s.'&:+-]{1,48})$/iu.exec(
+    headSegment,
+  );
   if (simMatch?.[1] && simMatch.index > 0) {
     similaritySeed = simMatch[1].trim().replace(/[?!.,]+$/, '');
     headSegment = headSegment.slice(0, simMatch.index).trim();
@@ -191,7 +262,7 @@ export function parseNaturalLanguageIntent(
   headSegment = headSegment
     .replace(
       /\b(?:without|except(?:\s+for)?|excluding|avoid(?:ing)?|not\s+in|not\s+from|not\s+by|not\s+about|not\s+including|not\s+(?=[\p{L}]{3,})|no\s+(?=[\p{L}]{3,}))\s*[\p{L}\p{N}][\p{L}\p{N}\s'-]{1,48}$/iu,
-      ''
+      '',
     )
     .trim();
 
@@ -203,9 +274,10 @@ export function parseNaturalLanguageIntent(
     const y2 = Number(betweenMatch[2]);
     if (Number.isFinite(y1) && Number.isFinite(y2)) {
       yearRange = { min: Math.min(y1, y2), max: Math.max(y1, y2) };
-      headSegment = `${headSegment.slice(0, betweenMatch.index)} ${headSegment.slice(betweenMatch.index + betweenMatch[0].length)}`
-        .replace(/\s+/g, ' ')
-        .trim();
+      headSegment =
+        `${headSegment.slice(0, betweenMatch.index)} ${headSegment.slice(betweenMatch.index + betweenMatch[0].length)}`
+          .replace(/\s+/g, ' ')
+          .trim();
     }
   } else {
     const decadeClauseRe =
@@ -217,9 +289,10 @@ export function parseNaturalLanguageIntent(
         rawDec.length === 2 ? (Number(rawDec) >= 30 ? 1900 + Number(rawDec) : 2000 + Number(rawDec)) : Number(rawDec);
       if (Number.isFinite(startYear) && startYear >= 1000 && startYear <= 2090) {
         yearRange = { min: startYear, max: startYear + 9 };
-        headSegment = `${headSegment.slice(0, decadeMatch.index)} ${headSegment.slice(decadeMatch.index + decadeMatch[0].length)}`
-          .replace(/\s+/g, ' ')
-          .trim();
+        headSegment =
+          `${headSegment.slice(0, decadeMatch.index)} ${headSegment.slice(decadeMatch.index + decadeMatch[0].length)}`
+            .replace(/\s+/g, ' ')
+            .trim();
       }
     } else {
       const bareDecade = /(?:^|\s)['’]?((?:1[5-9]|20)\d0|[01256789]0)s\b/i.exec(headSegment);
@@ -229,22 +302,24 @@ export function parseNaturalLanguageIntent(
           rawDec.length === 2 ? (Number(rawDec) >= 30 ? 1900 + Number(rawDec) : 2000 + Number(rawDec)) : Number(rawDec);
         if (Number.isFinite(startYear) && startYear >= 1000 && startYear <= 2090) {
           yearRange = { min: startYear, max: startYear + 9 };
-          headSegment = `${headSegment.slice(0, bareDecade.index)} ${headSegment.slice(bareDecade.index + bareDecade[0].length)}`
-            .replace(/\s+/g, ' ')
-            .trim();
+          headSegment =
+            `${headSegment.slice(0, bareDecade.index)} ${headSegment.slice(bareDecade.index + bareDecade[0].length)}`
+              .replace(/\s+/g, ' ')
+              .trim();
         }
       } else {
         const rangeMatch =
           /\b(?:(?:written|released|published|made|built|created)\s+)?(before|after|since)\s+((?:1\d|20)\d{2})\b/i.exec(
-            headSegment
+            headSegment,
           );
         if (rangeMatch?.[2]) {
           const y = Number(rangeMatch[2]);
           const dir = rangeMatch[1]!.toLowerCase();
           yearRange = dir === 'before' ? { min: 1000, max: y - 1 } : { min: y, max: 2100 };
-          headSegment = `${headSegment.slice(0, rangeMatch.index)} ${headSegment.slice(rangeMatch.index + rangeMatch[0].length)}`
-            .replace(/\s+/g, ' ')
-            .trim();
+          headSegment =
+            `${headSegment.slice(0, rangeMatch.index)} ${headSegment.slice(rangeMatch.index + rangeMatch[0].length)}`
+              .replace(/\s+/g, ' ')
+              .trim();
         }
       }
     }
@@ -252,7 +327,7 @@ export function parseNaturalLanguageIntent(
 
   const creatorMatch =
     /\b(?:(directed|written|designed|composed|painted|created|produced)\s+by|by)\s+([\p{L}\p{N}][\p{L}\p{N}\s.'-]{1,48})$/iu.exec(
-      headSegment
+      headSegment,
     );
   if (creatorMatch?.[2]) {
     const rawVerb = creatorMatch[1]?.toLowerCase();
@@ -262,9 +337,7 @@ export function parseNaturalLanguageIntent(
   }
 
   const locMatch =
-    /\b(in|near|around|across|throughout|from)\s+(?:the\s+)?([\p{L}\p{N}][\p{L}\p{N}\s.'-]{1,48})$/iu.exec(
-      headSegment
-    );
+    /\b(in|near|around|across|throughout|from)\s+(?:the\s+)?([\p{L}\p{N}][\p{L}\p{N}\s.'-]{1,48})$/iu.exec(headSegment);
   if (locMatch?.[2]) {
     const prep = locMatch[1]!.toLowerCase();
     const candidate = locMatch[2].trim().replace(/[?!.,]+$/, '');
@@ -399,7 +472,7 @@ export function parseNaturalLanguageIntent(
       creatorPhrase ||
       similaritySeed ||
       yearRange ||
-      (rawWords.length >= 2 && NATURAL_LANGUAGE_TRIGGER_RE.test(lower))
+      (rawWords.length >= 2 && NATURAL_LANGUAGE_TRIGGER_RE.test(lower)),
   );
 
   const executionPlan: SearchExecutionPlan =
@@ -460,9 +533,21 @@ const FACTOID_PATTERNS: ReadonlyArray<{
   readonly answerTypeHint: FactoidIrSpec['answerTypeHint'];
 }> = [
   { re: /^who\s+(?:directed|was\s+the\s+director\s+of)\s+(.+?)\??$/i, relation: 'director', answerTypeHint: 'Person' },
-  { re: /^who\s+(?:wrote|authored|was\s+the\s+author\s+of)\s+(.+?)\??$/i, relation: 'author', answerTypeHint: 'Person' },
-  { re: /^who\s+(?:founded|was\s+the\s+founder\s+of|started)\s+(.+?)\??$/i, relation: 'founder', answerTypeHint: 'Person' },
-  { re: /^who\s+(?:created|invented|designed|painted|sculpted|made)\s+(.+?)\??$/i, relation: 'creator', answerTypeHint: 'Person' },
+  {
+    re: /^who\s+(?:wrote|authored|was\s+the\s+author\s+of)\s+(.+?)\??$/i,
+    relation: 'author',
+    answerTypeHint: 'Person',
+  },
+  {
+    re: /^who\s+(?:founded|was\s+the\s+founder\s+of|started)\s+(.+?)\??$/i,
+    relation: 'founder',
+    answerTypeHint: 'Person',
+  },
+  {
+    re: /^who\s+(?:created|invented|designed|painted|sculpted|made)\s+(.+?)\??$/i,
+    relation: 'creator',
+    answerTypeHint: 'Person',
+  },
   { re: /^who\s+(?:produced)\s+(.+?)\??$/i, relation: 'producer', answerTypeHint: 'Person' },
   { re: /^who\s+(?:composed|scored)\s+(.+?)\??$/i, relation: 'composer', answerTypeHint: 'Person' },
   {
@@ -476,7 +561,16 @@ const EXCEPT_TITLE_RE =
   /\b(?:except(?:\s+for)?|excluding|other\s+than|besides|not\s+including)\s+([A-Za-z0-9][A-Za-z0-9\s':&-]{1,48}?)(?=(?:,|\.|;|$))/gi;
 
 const WORD_NUMBERS: Readonly<Record<string, number>> = {
-  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
+  one: 1,
+  two: 2,
+  three: 3,
+  four: 4,
+  five: 5,
+  six: 6,
+  seven: 7,
+  eight: 8,
+  nine: 9,
+  ten: 10,
 };
 
 function parseSmallNumber(raw: string): number | null {
@@ -494,9 +588,21 @@ const CREATOR_GENDER_PATTERNS: ReadonlyArray<{
   readonly role: CreatorConstraintIr['role'];
   readonly gender: 'female' | 'male';
 }> = [
-  { re: /\b(?:directed\s+by\s+(?:women|woman|female\s+directors?)|female[- ]directed|women\s+directors?)\b/i, role: 'director', gender: 'female' },
-  { re: /\b(?:written\s+by\s+(?:women|woman|female\s+authors?)|female\s+(?:authors?|writers?)|women\s+(?:authors?|writers?))\b/i, role: 'author', gender: 'female' },
-  { re: /\b(?:founded\s+by\s+(?:women|woman|female\s+founders?)|female[- ]founded|women[- ]founded)\b/i, role: 'founder', gender: 'female' },
+  {
+    re: /\b(?:directed\s+by\s+(?:women|woman|female\s+directors?)|female[- ]directed|women\s+directors?)\b/i,
+    role: 'director',
+    gender: 'female',
+  },
+  {
+    re: /\b(?:written\s+by\s+(?:women|woman|female\s+authors?)|female\s+(?:authors?|writers?)|women\s+(?:authors?|writers?))\b/i,
+    role: 'author',
+    gender: 'female',
+  },
+  {
+    re: /\b(?:founded\s+by\s+(?:women|woman|female\s+founders?)|female[- ]founded|women[- ]founded)\b/i,
+    role: 'founder',
+    gender: 'female',
+  },
   { re: /\b(?:directed\s+by\s+(?:men|male\s+directors?))\b/i, role: 'director', gender: 'male' },
 ];
 
@@ -504,12 +610,53 @@ const CREATOR_NATIONALITY_RE =
   /\b(?:written|authored|directed|created|composed|painted|founded|produced)\s+by\s+([a-z]+)\s+(authors?|writers?|novelists?|directors?|filmmakers?|artists?|painters?|composers?|musicians?|founders?|producers?|chefs?)\b/i;
 
 const NATIONALITY_DEMONYM_SET = new Set([
-  'american', 'british', 'english', 'french', 'german', 'italian', 'japanese', 'spanish',
-  'chinese', 'korean', 'indian', 'russian', 'brazilian', 'mexican', 'canadian', 'australian',
-  'austrian', 'dutch', 'swedish', 'norwegian', 'danish', 'finnish', 'polish', 'portuguese',
-  'greek', 'irish', 'scottish', 'swiss', 'belgian', 'turkish', 'egyptian', 'moroccan',
-  'argentinian', 'argentine', 'thai', 'vietnamese', 'colombian', 'chilean', 'peruvian',
-  'nigerian', 'south african', 'iranian', 'israeli', 'lebanese', 'czech', 'hungarian', 'ukrainian',
+  'american',
+  'british',
+  'english',
+  'french',
+  'german',
+  'italian',
+  'japanese',
+  'spanish',
+  'chinese',
+  'korean',
+  'indian',
+  'russian',
+  'brazilian',
+  'mexican',
+  'canadian',
+  'australian',
+  'austrian',
+  'dutch',
+  'swedish',
+  'norwegian',
+  'danish',
+  'finnish',
+  'polish',
+  'portuguese',
+  'greek',
+  'irish',
+  'scottish',
+  'swiss',
+  'belgian',
+  'turkish',
+  'egyptian',
+  'moroccan',
+  'argentinian',
+  'argentine',
+  'thai',
+  'vietnamese',
+  'colombian',
+  'chilean',
+  'peruvian',
+  'nigerian',
+  'south african',
+  'iranian',
+  'israeli',
+  'lebanese',
+  'czech',
+  'hungarian',
+  'ukrainian',
 ]);
 
 function extractNumericFilters(query: string): NumericFilterIr[] {
@@ -526,15 +673,20 @@ function extractNumericFilters(query: string): NumericFilterIr[] {
         value: n,
         rawClause: michelin[0],
         evidenceKeywords: [
-          'michelin', `${n} michelin`, `${n}-star`, `${n} star`,
-          `${word} michelin`, `${word}-star`, `${word} star`,
+          'michelin',
+          `${n} michelin`,
+          `${n}-star`,
+          `${n} star`,
+          `${word} michelin`,
+          `${word}-star`,
+          `${word} star`,
         ],
       });
     }
   }
 
   const runtime = query.match(
-    /\b(longer\s+than|over|more\s+than|at\s+least|shorter\s+than|under|less\s+than)\s+(\d+(?:\.\d+)?|one|two|three|four|five)\s+(hours?|hrs?|minutes?|mins?)\b/i
+    /\b(longer\s+than|over|more\s+than|at\s+least|shorter\s+than|under|less\s+than)\s+(\d+(?:\.\d+)?|one|two|three|four|five)\s+(hours?|hrs?|minutes?|mins?)\b/i,
   );
   if (runtime?.[1] && runtime[2] && runtime[3]) {
     const n = parseSmallNumber(runtime[2]);
@@ -559,9 +711,14 @@ function extractNumericFilters(query: string): NumericFilterIr[] {
   }
 
   const pop = query.match(
-    /\b(?:population\s+)?(over|above|more\s+than|greater\s+than|at\s+least|under|below|less\s+than)\s+(\d+(?:\.\d+)?)\s*(million|m|billion|b|thousand|k)(?:\s+(?:people|inhabitants|residents|population))?\b/i
+    /\b(?:population\s+)?(over|above|more\s+than|greater\s+than|at\s+least|under|below|less\s+than)\s+(\d+(?:\.\d+)?)\s*(million|m|billion|b|thousand|k)(?:\s+(?:people|inhabitants|residents|population))?\b/i,
   );
-  if (pop?.[1] && pop[2] && pop[3] && /\b(?:population|cit(?:y|ies)|towns?|metros?|countries|people|inhabitants|residents)\b/i.test(query)) {
+  if (
+    pop?.[1] &&
+    pop[2] &&
+    pop[3] &&
+    /\b(?:population|cit(?:y|ies)|towns?|metros?|countries|people|inhabitants|residents)\b/i.test(query)
+  ) {
     const base = Number(pop[2]);
     const scaleStr = pop[3].toLowerCase();
     const mult = scaleStr.startsWith('b') ? 1_000_000_000 : scaleStr.startsWith('m') ? 1_000_000 : 1_000;
@@ -593,7 +750,8 @@ function extractNumericFilters(query: string): NumericFilterIr[] {
         op: cmp.startsWith('over') || cmp.startsWith('above') ? '>' : '<',
         value: val,
         rawClause: price[0],
-        evidenceKeywords: cmp.startsWith('over') || cmp.startsWith('above') ? ['luxury', 'upscale'] : ['budget', 'affordable'],
+        evidenceKeywords:
+          cmp.startsWith('over') || cmp.startsWith('above') ? ['luxury', 'upscale'] : ['budget', 'affordable'],
       });
     }
   }
@@ -621,7 +779,7 @@ function extractSortOrder(query: string): SortOrderIr | null {
 
 function extractOrLocations(query: string, locationPhrase: string | null): string[] {
   const m = query.match(
-    /\b(?:in|near|around|from)\s+([A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ'.-]*(?:\s+[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ'.-]*){0,2})\s+or\s+([A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ'.-]*(?:\s+[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ'.-]*){0,2})\b/i
+    /\b(?:in|near|around|from)\s+([A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ'.-]*(?:\s+[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ'.-]*){0,2})\s+or\s+([A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ'.-]*(?:\s+[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ'.-]*){0,2})\b/i,
   );
   if (m?.[1] && m[2]) {
     const a = m[1].trim();
@@ -643,7 +801,7 @@ function extractOrLocations(query: string, locationPhrase: string | null): strin
 function extractOrQualifierGroups(query: string, orLocations: readonly string[]): string[][] {
   const locLower = new Set(orLocations.map(l => l.toLowerCase()));
   const orMatch = query.match(
-    /\b([A-Za-z][A-Za-z-]{2,20})\s+or\s+([A-Za-z][A-Za-z-]{2,20})\s+(?:restaurants?|cafes?|bars?|hotels?|museums?|movies?|films?|books?|novels?|albums?|songs?|games?|recipes?|dishes?|clubs?|venues?|parks?|beaches?)\b/i
+    /\b([A-Za-z][A-Za-z-]{2,20})\s+or\s+([A-Za-z][A-Za-z-]{2,20})\s+(?:restaurants?|cafes?|bars?|hotels?|museums?|movies?|films?|books?|novels?|albums?|songs?|games?|recipes?|dishes?|clubs?|venues?|parks?|beaches?)\b/i,
   );
   if (orMatch?.[1] && orMatch[2]) {
     const a = orMatch[1].toLowerCase();
@@ -653,7 +811,7 @@ function extractOrQualifierGroups(query: string, orLocations: readonly string[])
     }
   }
   const dualGenre = query.match(
-    /\b(jazz|blues|rock|indie|folk|classical|electronic|hip[- ]hop|metal|punk|soul|funk|reggae|country|pop|sci[- ]fi|fantasy|horror|thriller|comedy|drama|mystery|romance|italian|japanese|french|mexican|thai|indian|chinese|korean|greek|spanish|mediterranean)\s+and\s+(jazz|blues|rock|indie|folk|classical|electronic|hip[- ]hop|metal|punk|soul|funk|reggae|country|pop|sci[- ]fi|fantasy|horror|thriller|comedy|drama|mystery|romance|italian|japanese|french|mexican|thai|indian|chinese|korean|greek|spanish|mediterranean)\b/i
+    /\b(jazz|blues|rock|indie|folk|classical|electronic|hip[- ]hop|metal|punk|soul|funk|reggae|country|pop|sci[- ]fi|fantasy|horror|thriller|comedy|drama|mystery|romance|italian|japanese|french|mexican|thai|indian|chinese|korean|greek|spanish|mediterranean)\s+and\s+(jazz|blues|rock|indie|folk|classical|electronic|hip[- ]hop|metal|punk|soul|funk|reggae|country|pop|sci[- ]fi|fantasy|horror|thriller|comedy|drama|mystery|romance|italian|japanese|french|mexican|thai|indian|chinese|korean|greek|spanish|mediterranean)\b/i,
   );
   if (dualGenre?.[1] && dualGenre[2]) {
     const a = dualGenre[1].toLowerCase();
@@ -691,7 +849,7 @@ function lookupTypeByNameOrPhrase(raw: string, ontology: DynamicOntologyIndex): 
 
 function extractMultiTargetTypes(query: string, ontology: DynamicOntologyIndex): IndexedOntologyType[] {
   const m = query.match(
-    /\b([a-z]{3,18})\s+(?:and|or|&)\s+([a-z]{3,18})\s+(?:about|in|from|by|of|for|on|with|near|set\s+in)\b/i
+    /\b([a-z]{3,18})\s+(?:and|or|&)\s+([a-z]{3,18})\s+(?:about|in|from|by|of|for|on|with|near|set\s+in)\b/i,
   );
   if (!m?.[1] || !m[2]) return [];
   const t1 = lookupTypeByNameOrPhrase(m[1], ontology);
@@ -752,24 +910,26 @@ function stripNegationClausesForEmbedding(query: string): string {
   return query
     .replace(
       /\b(?:without|except(?:\s+for)?|excluding|avoid(?:ing)?|not\s+in|not\s+about|not\s+including|not\s+touristy|no\s+[a-z]{3,})\s*[a-z0-9\s'-]{0,42}(?=(?:,|\.|;|$))/gi,
-      ' '
+      ' ',
     )
     .replace(/\s+/g, ' ')
     .trim();
 }
 
-export function compileQueryToIr(
-  rawQuery: string,
-  intent: ParsedNlIntent,
-  ontology: DynamicOntologyIndex
-): QueryIr {
+export function compileQueryToIr(rawQuery: string, intent: ParsedNlIntent, ontology: DynamicOntologyIndex): QueryIr {
   const { cleaned, isConversational, colloquialTypeHint } = stripConversationalNoise(rawQuery);
 
   for (const pat of COMPARE_PATTERNS) {
     const m = rawQuery.trim().match(pat);
     if (m?.[1] && m[2]) {
-      const a = m[1].trim().replace(/[?!]+$/g, '').trim();
-      const b = m[2].trim().replace(/[?!]+$/g, '').trim();
+      const a = m[1]
+        .trim()
+        .replace(/[?!]+$/g, '')
+        .trim();
+      const b = m[2]
+        .trim()
+        .replace(/[?!]+$/g, '')
+        .trim();
       if (a.length >= 2 && b.length >= 2 && a.toLowerCase() !== b.toLowerCase()) {
         return {
           rawQuery,
@@ -837,8 +997,7 @@ export function compileQueryToIr(
 
   const excludeEntityTitles: string[] = [];
   const exRe = new RegExp(EXCEPT_TITLE_RE.source, 'gi');
-  let exM: RegExpExecArray | null;
-  while ((exM = exRe.exec(rawQuery)) !== null) {
+  for (let exM = exRe.exec(rawQuery); exM !== null; exM = exRe.exec(rawQuery)) {
     const phrase = (exM[1] || '').trim();
     if (phrase.length >= 3) {
       excludeEntityTitles.push(phrase.toLowerCase());
@@ -855,7 +1014,7 @@ export function compileQueryToIr(
 
   let nearLandmark: string | null = null;
   const nearMatch = cleaned.match(
-    /\b(?:near|next\s+to|by|around|close\s+to)\s+(?:the\s+)?([A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ'.-]*(?:\s+[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ'.-]*){0,3})$/i
+    /\b(?:near|next\s+to|by|around|close\s+to)\s+(?:the\s+)?([A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ'.-]*(?:\s+[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ'.-]*){0,3})$/i,
   );
   if (nearMatch?.[1]) {
     const candidate = nearMatch[1].trim();
@@ -924,9 +1083,7 @@ export function mergeStructuredIrIntoPlan(opts: {
   let intent = opts.intent;
 
   const resolvedType =
-    intent.matchedTypes.length === 0 && llm.targetType
-      ? lookupTypeByNameOrPhrase(llm.targetType, ontology)
-      : null;
+    intent.matchedTypes.length === 0 && llm.targetType ? lookupTypeByNameOrPhrase(llm.targetType, ontology) : null;
 
   const mergedTypes = resolvedType ? [resolvedType] : intent.matchedTypes;
   const mergedLocation = intent.locationPhrase ?? (llm.location?.trim() || null);
@@ -970,9 +1127,7 @@ export function mergeStructuredIrIntoPlan(opts: {
   const ir: QueryIr = {
     ...opts.ir,
     semanticQuery:
-      llm.semanticQuery && llm.semanticQuery.trim().length >= 3
-        ? llm.semanticQuery.trim()
-        : opts.ir.semanticQuery,
+      llm.semanticQuery && llm.semanticQuery.trim().length >= 3 ? llm.semanticQuery.trim() : opts.ir.semanticQuery,
     excludeTerms: mergedExcludes,
     intent:
       opts.ir.intent === 'discover' && (mergedLocation || mergedCreator || mergedYearRange || resolvedType)
@@ -998,7 +1153,7 @@ export function evaluateNumericFilters(
     readonly name: string;
     readonly description: string;
     readonly props?: Readonly<Record<string, unknown>>;
-  }
+  },
 ): { readonly boost: number; readonly penalty: number; readonly matchedCount: number } {
   if (filters.length === 0) return { boost: 0, penalty: 0, matchedCount: 0 };
   const hay = `${candidate.name} ${candidate.description}`.toLowerCase();
@@ -1008,11 +1163,16 @@ export function evaluateNumericFilters(
 
   const compare = (actual: number, op: NumericFilterIr['op'], target: number): boolean => {
     switch (op) {
-      case '>': return actual > target;
-      case '>=': return actual >= target;
-      case '<': return actual < target;
-      case '<=': return actual <= target;
-      case '=': return actual === target;
+      case '>':
+        return actual > target;
+      case '>=':
+        return actual >= target;
+      case '<':
+        return actual < target;
+      case '<=':
+        return actual <= target;
+      case '=':
+        return actual === target;
     }
   };
 
@@ -1021,15 +1181,12 @@ export function evaluateNumericFilters(
     if (candidate.props) {
       for (const [k, v] of Object.entries(candidate.props)) {
         const num =
-          typeof v === 'number'
-            ? v
-            : typeof v === 'string' && /^\d+(?:\.\d+)?$/.test(v.trim())
-              ? Number(v)
-              : null;
+          typeof v === 'number' ? v : typeof v === 'string' && /^\d+(?:\.\d+)?$/.test(v.trim()) ? Number(v) : null;
         if (num === null || !Number.isFinite(num)) continue;
         const kl = k.toLowerCase();
         if (f.kind === 'population' && kl.includes('pop')) resolvedActual = num;
-        else if (f.kind === 'runtime_minutes' && (kl.includes('runtime') || kl.includes('duration'))) resolvedActual = num;
+        else if (f.kind === 'runtime_minutes' && (kl.includes('runtime') || kl.includes('duration')))
+          resolvedActual = num;
         else if (f.kind === 'michelin' && kl.includes('michelin')) resolvedActual = num;
       }
     }
@@ -1042,12 +1199,16 @@ export function evaluateNumericFilters(
         if (hr?.[1]) resolvedActual = Math.round(Number(hr[1]) * 60);
       }
     } else if (resolvedActual === null && f.kind === 'population') {
-      const pm = hay.match(/\bpopulation\s+(?:of\s+)?(?:over\s+|about\s+|approximately\s+)?(\d+(?:\.\d+)?)\s*(million|billion)\b/i);
+      const pm = hay.match(
+        /\bpopulation\s+(?:of\s+)?(?:over\s+|about\s+|approximately\s+)?(\d+(?:\.\d+)?)\s*(million|billion)\b/i,
+      );
       if (pm?.[1] && pm[2]) {
         resolvedActual = Math.round(Number(pm[1]) * (pm[2].toLowerCase().startsWith('b') ? 1_000_000_000 : 1_000_000));
       }
     } else if (resolvedActual === null && f.kind === 'michelin') {
-      const mm = hay.match(/\b(one|two|three|[123])\s*[-]?\s*(?:michelin\s*[-]?\s*stars?|stars?\s+(?:from|in)\s+(?:the\s+)?michelin)\b/i);
+      const mm = hay.match(
+        /\b(one|two|three|[123])\s*[-]?\s*(?:michelin\s*[-]?\s*stars?|stars?\s+(?:from|in)\s+(?:the\s+)?michelin)\b/i,
+      );
       if (mm?.[1]) resolvedActual = parseSmallNumber(mm[1]);
     }
 
@@ -1074,13 +1235,15 @@ export function evaluateNumericFilters(
 
 export function evaluateSortOrderBonus(
   sort: SortOrderIr | null,
-  candidate: { readonly description: string; readonly year?: number | null }
+  candidate: { readonly description: string; readonly year?: number | null },
 ): number {
   if (!sort) return 0;
   if (sort.kind === 'age') {
     let year = candidate.year ?? null;
     if (year === null) {
-      const m = candidate.description.match(/\b(?:founded|established|chartered|opened|built|created)\s+(?:in\s+)?(\d{4})\b/i);
+      const m = candidate.description.match(
+        /\b(?:founded|established|chartered|opened|built|created)\s+(?:in\s+)?(\d{4})\b/i,
+      );
       if (m?.[1]) year = Number(m[1]);
     }
     if (year !== null && year >= 800 && year <= 2030) {
@@ -1100,13 +1263,55 @@ export function stripScopedCategoryNouns(query: string, ontology?: DynamicOntolo
   const rawTokens = query.trim().split(/\s+/).filter(Boolean);
   if (rawTokens.length <= 1) return query.trim();
   const categoryNouns = new Set([
-    'dish', 'dishes', 'meal', 'meals', 'recipe', 'recipes', 'food', 'foods',
-    'album', 'albums', 'song', 'songs', 'track', 'tracks', 'record', 'records',
-    'movie', 'movies', 'film', 'films', 'show', 'shows', 'series',
-    'book', 'books', 'novel', 'novels', 'site', 'sites', 'place', 'places',
-    'destination', 'destinations', 'city', 'cities', 'house', 'houses',
-    'brand', 'brands', 'company', 'companies', 'lab', 'labs',
-    'restaurant', 'restaurants', 'hotel', 'hotels', 'museum', 'museums',
+    'dish',
+    'dishes',
+    'meal',
+    'meals',
+    'recipe',
+    'recipes',
+    'food',
+    'foods',
+    'album',
+    'albums',
+    'song',
+    'songs',
+    'track',
+    'tracks',
+    'record',
+    'records',
+    'movie',
+    'movies',
+    'film',
+    'films',
+    'show',
+    'shows',
+    'series',
+    'book',
+    'books',
+    'novel',
+    'novels',
+    'site',
+    'sites',
+    'place',
+    'places',
+    'destination',
+    'destinations',
+    'city',
+    'cities',
+    'house',
+    'houses',
+    'brand',
+    'brands',
+    'company',
+    'companies',
+    'lab',
+    'labs',
+    'restaurant',
+    'restaurants',
+    'hotel',
+    'hotels',
+    'museum',
+    'museums',
   ]);
   const kept = rawTokens.filter(w => {
     const clean = w.toLowerCase().replace(/[^a-z0-9-]/g, '');
@@ -1117,7 +1322,7 @@ export function stripScopedCategoryNouns(query: string, ontology?: DynamicOntolo
 
 export function parseSemanticPlanJson(
   rawText: string,
-  validSpaceIds: ReadonlySet<string>
+  validSpaceIds: ReadonlySet<string>,
 ): SingleShotSemanticPlan | null {
   const match = /\{[\s\S]*\}/.exec(rawText.trim());
   if (!match) return null;
@@ -1158,14 +1363,10 @@ export function parseSemanticPlanJson(
       typeof parsed.normalizedQuery === 'string' && parsed.normalizedQuery.trim()
         ? parsed.normalizedQuery.trim()
         : null;
-    const location =
-      typeof parsed.location === 'string' && parsed.location.trim() ? parsed.location.trim() : null;
-    const rawSummary =
-      typeof parsed.summary === 'string' && parsed.summary.trim() ? parsed.summary.trim() : null;
+    const location = typeof parsed.location === 'string' && parsed.location.trim() ? parsed.location.trim() : null;
+    const rawSummary = typeof parsed.summary === 'string' && parsed.summary.trim() ? parsed.summary.trim() : null;
     const summary =
-      rawSummary && !/\b(knowledge graph|indexed|coverage|lexical|dedicated)\b/i.test(rawSummary)
-        ? rawSummary
-        : null;
+      rawSummary && !/\b(knowledge graph|indexed|coverage|lexical|dedicated)\b/i.test(rawSummary) ? rawSummary : null;
 
     return {
       normalizedQuery,

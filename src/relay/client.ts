@@ -30,15 +30,15 @@ import type {
   GeoEntitiesCrossSpaceBatchResponse,
   GeoEntityCard,
   GeoFetchLike,
+  GeoFilePresignInput,
+  GeoFilePresignResult,
+  GeoFileUploadInput,
+  GeoFileUploadResult,
   GeoGeoqlQueryResponse,
   GeoGqlQueryRefusal,
   GeoGqlQueryResponse,
   GeoGqlQuerySuccess,
   GeoGraphEditV1,
-  GeoFilePresignInput,
-  GeoFilePresignResult,
-  GeoFileUploadInput,
-  GeoFileUploadResult,
   GeoObjectFinalizeResult,
   GeoObjectUploadGrant,
   GeoOntologySchema,
@@ -58,7 +58,7 @@ import type {
   GeoSpaceEditPublishResult,
   GeoSpaceSchema,
   GeoSubscribeEvent,
-  GeoSubscribeInput,
+  GeoSubscribeOptions,
   GeoVersionItem,
   GeoWebhookCreated,
   GeoWebhookCreateInput,
@@ -77,11 +77,7 @@ export class GeoRelayError extends Error {
   readonly field?: string;
   readonly retryAfterMs?: number;
 
-  constructor(
-    status: number,
-    code: string,
-    options: { field?: string; message?: string; retryAfterMs?: number } = {}
-  ) {
+  constructor(status: number, code: string, options: { field?: string; message?: string; retryAfterMs?: number } = {}) {
     super(options.message ?? (options.field ? `${code} (${options.field})` : code));
     this.name = 'GeoRelayError';
     this.status = status;
@@ -121,10 +117,22 @@ export class GeoQueryRefusalError extends GeoRelayError {
   }
 }
 
+export class GeoNotModifiedError extends GeoRelayError {
+  readonly etag?: string;
+
+  constructor(etag?: string | null) {
+    super(304, 'not_modified', { message: 'Resource not modified (304)' });
+    this.name = 'GeoNotModifiedError';
+    if (etag) this.etag = etag;
+  }
+}
+
+export function isGeoNotModified(err: unknown): err is GeoNotModifiedError {
+  return err instanceof GeoNotModifiedError || (err instanceof GeoRelayError && err.status === 304);
+}
+
 /** Type guard returning true when a `query` (GQL or GeoQL) response is a structured refusal. */
-export function isGeoQueryRefusal(
-  res: GeoGqlQueryResponse | GeoGeoqlQueryResponse
-): res is GeoGqlQueryRefusal {
+export function isGeoQueryRefusal(res: GeoGqlQueryResponse | GeoGeoqlQueryResponse): res is GeoGqlQueryRefusal {
   return res.ok === false;
 }
 
@@ -171,17 +179,48 @@ function extractRateLimitInfo(headers: Headers): GeoRateLimitInfo | null {
   };
 }
 
+function decodeX402Header(rawHeader: string): Record<string, unknown> | null {
+  const trimmed = rawHeader.trim();
+  if (!trimmed) return null;
+  try {
+    const normalized = trimmed.replace(/-/g, '+').replace(/_/g, '/');
+    const pad = normalized.length % 4;
+    const padded = pad === 0 ? normalized : normalized + '='.repeat(4 - pad);
+    let jsonText: string;
+    if (typeof atob === 'function') {
+      const bin = atob(padded);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) {
+        bytes[i] = bin.charCodeAt(i);
+      }
+      jsonText = new TextDecoder().decode(bytes);
+    } else if (typeof Buffer !== 'undefined') {
+      jsonText = Buffer.from(padded, 'base64').toString('utf8');
+    } else {
+      return null;
+    }
+    const decoded = JSON.parse(jsonText);
+    return decoded && typeof decoded === 'object' ? (decoded as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
 function parseX402Challenge(parsed: Record<string, unknown>, rawHeader: string | null): GeoX402Challenge {
-  const accepts = Array.isArray(parsed.accepts)
-    ? (parsed.accepts as GeoX402Challenge['accepts'])
-    : [];
+  const fromHeader =
+    rawHeader && (!Array.isArray(parsed.accepts) || parsed.accepts.length === 0) ? decodeX402Header(rawHeader) : null;
+  const source = fromHeader ? { ...fromHeader, ...parsed } : parsed;
+  const bodyAccepts = Array.isArray(parsed.accepts) ? (parsed.accepts as GeoX402Challenge['accepts']) : [];
+  const headerAccepts =
+    fromHeader && Array.isArray(fromHeader.accepts) ? (fromHeader.accepts as GeoX402Challenge['accepts']) : [];
+  const accepts = bodyAccepts.length > 0 ? bodyAccepts : headerAccepts;
   const freeAllotment =
-    parsed.freeAllotment && typeof parsed.freeAllotment === 'object'
-      ? (parsed.freeAllotment as GeoX402Challenge['freeAllotment'])
+    source.freeAllotment && typeof source.freeAllotment === 'object'
+      ? (source.freeAllotment as GeoX402Challenge['freeAllotment'])
       : undefined;
   return {
-    error: typeof parsed.error === 'string' ? parsed.error : 'payment_required',
-    x402Version: typeof parsed.x402Version === 'number' ? parsed.x402Version : 2,
+    error: typeof source.error === 'string' ? source.error : 'payment_required',
+    x402Version: typeof source.x402Version === 'number' ? source.x402Version : 2,
     accepts,
     freeAllotment,
     ...(rawHeader ? { rawHeader } : {}),
@@ -206,7 +245,7 @@ function normalizeRelayBase(raw?: string): { baseUrl: string; isRelative: boolea
 
 async function resolveAuthToken(
   override: string | null | undefined,
-  provider: GeoAuthTokenProvider
+  provider: GeoAuthTokenProvider,
 ): Promise<string | null> {
   if (override !== undefined) return override?.trim() || null;
   if (typeof provider === 'function') {
@@ -248,37 +287,31 @@ export interface GeoClient {
   readonly openApiUrl: string;
 
   readonly spaces: {
-    listPublic(
-      input?: { limit?: number },
-      options?: GeoRequestOptions
-    ): Promise<GeoPublicSpacesResponse>;
+    listPublic(input?: { limit?: number }, options?: GeoRequestOptions): Promise<GeoPublicSpacesResponse>;
     find(
       query: string,
       input?: { limit?: number; includeSchema?: boolean; schemaLimit?: number },
-      options?: GeoRequestOptions
+      options?: GeoRequestOptions,
     ): Promise<GeoPublicSpacesResponse>;
-    listWorkspaces(
-      input?: { after?: string },
-      options?: GeoRequestOptions
-    ): Promise<GeoWorkspacesResponse>;
+    listWorkspaces(input?: { after?: string }, options?: GeoRequestOptions): Promise<GeoWorkspacesResponse>;
     access(spaceId: string, options?: GeoRequestOptions): Promise<GeoSpaceAccess>;
     schema(spaceId: string, options?: GeoRequestOptions): Promise<GeoSpaceSchema>;
     versions(
       spaceId: string,
       input?: { limit?: number; before?: number },
-      options?: GeoRequestOptions
+      options?: GeoRequestOptions,
     ): Promise<{ versions: readonly GeoVersionItem[]; hasMore?: boolean }>;
     versionDiff(
       spaceId: string,
       versionSeq: number,
       input?: { entityId?: string },
-      options?: GeoRequestOptions
+      options?: GeoRequestOptions,
     ): Promise<GeoDiffResult>;
     entityVersions(
       spaceId: string,
       entityId: string,
       input?: { limit?: number; before?: number },
-      options?: GeoRequestOptions
+      options?: GeoRequestOptions,
     ): Promise<{ versions: readonly GeoVersionItem[] }>;
   };
 
@@ -287,95 +320,70 @@ export interface GeoClient {
   /**
    * Executes a parameterized ISO GQL (default) or GeoQL (`lang: 'geoql'`) query over 1..32 spaces.
    */
-  query(
-    query: string,
-    options: GeoQueryOptions & { readonly lang: 'geoql' }
-  ): Promise<GeoGeoqlQueryResponse>;
-  query(
-    query: string,
-    options: GeoQueryOptions & { readonly lang?: 'gql' }
-  ): Promise<GeoGqlQueryResponse>;
+  query(query: string, options: GeoQueryOptions & { readonly lang: 'geoql' }): Promise<GeoGeoqlQueryResponse>;
+  query(query: string, options: GeoQueryOptions & { readonly lang?: 'gql' }): Promise<GeoGqlQueryResponse>;
   /** Async generator paginating through all rows of an ISO GQL query via `nextCursor`. */
   iterate(
     query: string,
-    options: GeoQueryOptions & { readonly lang?: 'gql' }
+    options: GeoQueryOptions & { readonly lang?: 'gql' },
   ): AsyncIterable<GeoGqlQuerySuccess['rows'][number]>;
-  rows(
-    spaceId: string,
-    input: GeoRowsQueryInput,
-    options?: GeoRequestOptions
-  ): Promise<GeoRowsPage>;
+  rows(spaceId: string, input: GeoRowsQueryInput, options?: GeoRequestOptions): Promise<GeoRowsPage>;
   /** Async generator paginating through all typed rows of a space via `nextCursor`. */
-  iterateRows(
-    spaceId: string,
-    input: GeoRowsQueryInput,
-    options?: GeoRequestOptions
-  ): AsyncIterable<GeoRow>;
-  entity(
-    spaceId: string,
-    entityId: string,
-    options?: GeoRequestOptions
-  ): Promise<GeoEntityCard>;
+  iterateRows(spaceId: string, input: GeoRowsQueryInput, options?: GeoRequestOptions): AsyncIterable<GeoRow>;
+  entity(spaceId: string, entityId: string, options?: GeoRequestOptions): Promise<GeoEntityCard>;
+  /** Batch hydrate entities in one space (`entities(spaceId, entityIds)`) or across 1..32 spaces (`entities({ spaceIds, entityIds })`). */
   entities(
     spaceId: string,
     entityIds: readonly string[],
-    options?: GeoRequestOptions
+    options?: GeoRequestOptions,
   ): Promise<GeoEntitiesBatchResponse>;
-  /** Cross-space batch hydration of 1..50 entities across 1..32 spaces in one call. */
-  entitiesCrossSpace(
+  entities(
     input: GeoEntitiesCrossSpaceBatchInput,
-    options?: GeoRequestOptions
+    options?: GeoRequestOptions,
   ): Promise<GeoEntitiesCrossSpaceBatchResponse>;
   search(input: GeoSearchInput, options?: GeoRequestOptions): Promise<GeoSearchResponse>;
-  /** Real-time reactive SSE subscription (`POST /v1/knowledge/subscribe`). */
-  subscribe<T = unknown>(
-    input: GeoSubscribeInput,
-    options?: GeoRequestOptions
-  ): AsyncIterable<GeoSubscribeEvent<T>>;
+  /** Real-time reactive SSE subscription (`POST /v1/knowledge/subscribe`) matching `query(str, opts)`. */
+  subscribe<T = unknown>(query: string, options: GeoSubscribeOptions): AsyncIterable<GeoSubscribeEvent<T>>;
 
   readonly branches: {
     list(
       spaceId: string,
       input?: { status?: 'active' | 'all' },
-      options?: GeoRequestOptions
+      options?: GeoRequestOptions,
     ): Promise<{ branches: readonly GeoBranch[] }>;
     create(
       spaceId: string,
       input: { name: string; baseVersionSeq?: number; visibility?: 'personal' | 'shared'; key?: string },
-      options?: GeoRequestOptions
+      options?: GeoRequestOptions,
     ): Promise<GeoBranch>;
     get(branchId: string, options?: GeoRequestOptions): Promise<GeoBranch>;
     applyEdit(
       branchId: string,
       edit: GeoGraphEditV1,
       input?: { key?: string },
-      options?: GeoRequestOptions
+      options?: GeoRequestOptions,
     ): Promise<GeoBranchEditResult>;
     save(
       branchId: string,
       input: { expectedHead: number; label: string; key?: string },
-      options?: GeoRequestOptions
+      options?: GeoRequestOptions,
     ): Promise<GeoBranchSaveResult>;
     discard(
       branchId: string,
       input: { expectedHead: number; key?: string },
-      options?: GeoRequestOptions
+      options?: GeoRequestOptions,
     ): Promise<Record<string, unknown>>;
     diff(
       branchId: string,
       input?: { against?: 'base' | 'target_head'; cursor?: string; limit?: number },
-      options?: GeoRequestOptions
+      options?: GeoRequestOptions,
     ): Promise<GeoDiffResult>;
     rebase(
       branchId: string,
       input?: { policy?: 'fail' | 'keep_source' | 'keep_target'; key?: string },
-      options?: GeoRequestOptions
+      options?: GeoRequestOptions,
     ): Promise<Record<string, unknown>>;
-    merge(
-      branchId: string,
-      input?: { key?: string },
-      options?: GeoRequestOptions
-    ): Promise<Record<string, unknown>>;
+    merge(branchId: string, input?: { key?: string }, options?: GeoRequestOptions): Promise<Record<string, unknown>>;
     delete(branchId: string, options?: GeoRequestOptions): Promise<Record<string, unknown>>;
   };
 
@@ -384,7 +392,7 @@ export interface GeoClient {
     publish(
       spaceId: string,
       input: GeoSpaceEditPublishInput,
-      options?: GeoRequestOptions
+      options?: GeoRequestOptions,
     ): Promise<GeoSpaceEditPublishResult>;
     /** Proposes a saved branch for review in its target space. */
     propose(
@@ -396,36 +404,32 @@ export interface GeoClient {
         model?: string;
         client?: string;
       },
-      options?: GeoRequestOptions
+      options?: GeoRequestOptions,
     ): Promise<GeoChangeRequest>;
     list(
       spaceId: string,
       input?: { status?: string },
-      options?: GeoRequestOptions
-    ): Promise<{ changeRequests: readonly GeoChangeRequest[] }>;
+      options?: GeoRequestOptions,
+    ): Promise<{ edits: readonly GeoChangeRequest[] }>;
     inbox(
       input?: { role?: 'editor' | 'author'; status?: string; spaceId?: string; branchId?: string },
-      options?: GeoRequestOptions
-    ): Promise<{ changeRequests: readonly GeoChangeRequest[] }>;
+      options?: GeoRequestOptions,
+    ): Promise<{ edits: readonly GeoChangeRequest[] }>;
     get(editId: string, options?: GeoRequestOptions): Promise<GeoChangeRequest>;
     diff(
       editId: string,
       input?: { against?: 'base' | 'target_head'; cursor?: string; limit?: number },
-      options?: GeoRequestOptions
+      options?: GeoRequestOptions,
     ): Promise<GeoDiffResult>;
     comments(
       editId: string,
-      options?: GeoRequestOptions
+      options?: GeoRequestOptions,
     ): Promise<{ comments?: readonly GeoChangeRequestComment[]; [key: string]: unknown }>;
-    addComment(
-      editId: string,
-      body: string,
-      options?: GeoRequestOptions
-    ): Promise<GeoChangeRequestComment>;
+    addComment(editId: string, body: string, options?: GeoRequestOptions): Promise<GeoChangeRequestComment>;
     update(
       editId: string,
       input: { sourceVersionSeq: number; title?: string; description?: string },
-      options?: GeoRequestOptions
+      options?: GeoRequestOptions,
     ): Promise<GeoChangeRequest>;
     approve(editId: string, input?: { note?: string }, options?: GeoRequestOptions): Promise<GeoChangeRequest>;
     requestChanges(editId: string, note: string, options?: GeoRequestOptions): Promise<GeoChangeRequest>;
@@ -439,7 +443,7 @@ export interface GeoClient {
       workspaceId: string,
       bytes: Uint8Array,
       input?: { class?: 'standard' | 'replicated' | 'archival' | 'cache'; key?: string },
-      options?: GeoRequestOptions
+      options?: GeoRequestOptions,
     ): Promise<GeoObjectFinalizeResult>;
     downloadGrant(objectId: string, options?: GeoRequestOptions): Promise<GeoObjectUploadGrant>;
     downloadBytes(objectId: string, grant: string, options?: GeoRequestOptions): Promise<Uint8Array>;
@@ -449,42 +453,29 @@ export interface GeoClient {
     session(options?: GeoRequestOptions): Promise<GeoAuthSession>;
     startAgentDevice(
       input: { label: string; appId?: string; clientOrigin?: string },
-      options?: GeoRequestOptions
+      options?: GeoRequestOptions,
     ): Promise<GeoAgentDeviceStart>;
-    exchangeAgentDevice(
-      deviceCode: string,
-      options?: GeoRequestOptions
-    ): Promise<GeoAgentDeviceExchange>;
+    exchangeAgentDevice(deviceCode: string, options?: GeoRequestOptions): Promise<GeoAgentDeviceExchange>;
   };
 
   readonly billing: {
-    getBalance(options?: GeoRequestOptions): Promise<GeoBillingBalance>;
-    getUsage(options?: GeoRequestOptions): Promise<GeoBillingUsage>;
-    getReceipts(options?: GeoRequestOptions): Promise<GeoBillingReceiptsResponse>;
-    getAgentCaps(options?: GeoRequestOptions): Promise<GeoAgentCapsResponse>;
+    balance(options?: GeoRequestOptions): Promise<GeoBillingBalance>;
+    usage(options?: GeoRequestOptions): Promise<GeoBillingUsage>;
+    receipts(options?: GeoRequestOptions): Promise<GeoBillingReceiptsResponse>;
+    agentCaps(options?: GeoRequestOptions): Promise<GeoAgentCapsResponse>;
     setAgentCap(
       tokenId: string,
       input: GeoSetAgentCapInput,
-      options?: GeoRequestOptions
+      options?: GeoRequestOptions,
     ): Promise<GeoSetAgentCapResponse>;
-    topUpX402(
-      paymentSignature: string,
-      options?: GeoRequestOptions
-    ): Promise<GeoX402TopUpResult>;
+    topUp(paymentSignature: string, options?: GeoRequestOptions): Promise<GeoX402TopUpResult>;
   };
 
   readonly files: {
     /** Metered content-addressed BLAKE3 upload to Cloudflare R2 (`POST /v1/files/upload`). */
-    upload(
-      bytes: Uint8Array,
-      input: GeoFileUploadInput,
-      options?: GeoRequestOptions
-    ): Promise<GeoFileUploadResult>;
+    upload(bytes: Uint8Array, input: GeoFileUploadInput, options?: GeoRequestOptions): Promise<GeoFileUploadResult>;
     /** Metered SigV4 presigned R2 PUT URL for large files up to 100 MiB (`POST /v1/files/presign`). */
-    presign(
-      input: GeoFilePresignInput,
-      options?: GeoRequestOptions
-    ): Promise<GeoFilePresignResult>;
+    presign(input: GeoFilePresignInput, options?: GeoRequestOptions): Promise<GeoFilePresignResult>;
   };
 
   readonly apiKeys: {
@@ -504,11 +495,7 @@ export interface GeoClient {
   };
 
   /** Low-level JSON-RPC 2.0 helper against `${relayUrl}/v1/mcp`. */
-  mcp<T = unknown>(
-    method: string,
-    params?: Record<string, unknown>,
-    options?: GeoRequestOptions
-  ): Promise<T>;
+  mcp<T = unknown>(method: string, params?: Record<string, unknown>, options?: GeoRequestOptions): Promise<T>;
 }
 
 /**
@@ -532,7 +519,7 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
       contentType?: string;
       accept?: string;
       options?: GeoRequestOptions;
-    }
+    },
   ): Promise<{ response: Response; url: string }> {
     const qs = new URLSearchParams();
     if (init.query) {
@@ -592,11 +579,9 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
         response = await fetcher(url, fetchInit);
       } catch (err) {
         if (!timedOut && extSignal?.aborted) throw err;
-        throw new GeoRelayError(
-          timedOut ? 504 : 502,
-          timedOut ? 'timeout' : 'network_error',
-          { message: timedOut ? `Geo Relay timed out for ${path}` : `Geo Relay unreachable for ${path}` }
-        );
+        throw new GeoRelayError(timedOut ? 504 : 502, timedOut ? 'timeout' : 'network_error', {
+          message: timedOut ? `Geo Relay timed out for ${path}` : `Geo Relay unreachable for ${path}`,
+        });
       }
       if (config.onRateLimit) {
         const rl = extractRateLimitInfo(response.headers);
@@ -617,7 +602,7 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
       body?: unknown;
       options?: GeoRequestOptions;
       paymentRetry?: boolean;
-    } = {}
+    } = {},
   ): Promise<T> {
     const method = init.method ?? (init.body !== undefined ? 'POST' : 'GET');
     const bodyText = init.body !== undefined ? JSON.stringify(init.body) : undefined;
@@ -629,6 +614,10 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
       accept: 'application/json',
       options: init.options,
     });
+
+    if (response.status === 304) {
+      throw new GeoNotModifiedError(response.headers.get('etag'));
+    }
 
     const raw = await response.text();
     let parsed: Record<string, unknown> = {};
@@ -709,33 +698,31 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
         });
       },
       access(spaceId, options) {
-        return requestJson<GeoSpaceAccess>(
-          `/v1/knowledge/spaces/${normalizeHexId(spaceId, 'spaceId')}/access`,
-          { options }
-        );
+        return requestJson<GeoSpaceAccess>(`/v1/knowledge/spaces/${normalizeHexId(spaceId, 'spaceId')}/access`, {
+          options,
+        });
       },
       schema(spaceId, options) {
-        return requestJson<GeoSpaceSchema>(
-          `/v1/knowledge/spaces/${normalizeHexId(spaceId, 'spaceId')}/schema`,
-          { options }
-        );
+        return requestJson<GeoSpaceSchema>(`/v1/knowledge/spaces/${normalizeHexId(spaceId, 'spaceId')}/schema`, {
+          options,
+        });
       },
       versions(spaceId, input, options) {
-        return requestJson(
-          `/v1/knowledge/spaces/${normalizeHexId(spaceId, 'spaceId')}/versions`,
-          { query: { limit: input?.limit, before: input?.before }, options }
-        );
+        return requestJson(`/v1/knowledge/spaces/${normalizeHexId(spaceId, 'spaceId')}/versions`, {
+          query: { limit: input?.limit, before: input?.before },
+          options,
+        });
       },
       versionDiff(spaceId, versionSeq, input, options) {
-        return requestJson(
-          `/v1/knowledge/spaces/${normalizeHexId(spaceId, 'spaceId')}/versions/${versionSeq}/diff`,
-          { query: { entityId: input?.entityId ? normalizeHexId(input.entityId, 'entityId') : undefined }, options }
-        );
+        return requestJson(`/v1/knowledge/spaces/${normalizeHexId(spaceId, 'spaceId')}/versions/${versionSeq}/diff`, {
+          query: { entityId: input?.entityId ? normalizeHexId(input.entityId, 'entityId') : undefined },
+          options,
+        });
       },
       entityVersions(spaceId, entityId, input, options) {
         return requestJson(
           `/v1/knowledge/spaces/${normalizeHexId(spaceId, 'spaceId')}/entities/${normalizeHexId(entityId, 'entityId')}/versions`,
-          { query: { limit: input?.limit, before: input?.before }, options }
+          { query: { limit: input?.limit, before: input?.before }, options },
         );
       },
     },
@@ -845,29 +832,33 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
     entity(spaceId, entityId, options) {
       return requestJson<GeoEntityCard>(
         `/v1/knowledge/spaces/${normalizeHexId(spaceId, 'spaceId')}/entities/${normalizeHexId(entityId, 'entityId')}`,
-        { options }
+        { options },
       );
     },
 
-    entities(spaceId, entityIds, options) {
-      return requestJson<GeoEntitiesBatchResponse>(
-        `/v1/knowledge/spaces/${normalizeHexId(spaceId, 'spaceId')}/entities/batch`,
-        {
-          method: 'POST',
-          body: { entityIds: entityIds.map(id => normalizeHexId(id, 'entityId')) },
-          options,
-        }
-      );
-    },
-
-    entitiesCrossSpace(input, options) {
+    entities(
+      spaceIdOrInput: string | GeoEntitiesCrossSpaceBatchInput,
+      entityIdsOrOptions?: readonly string[] | GeoRequestOptions,
+      maybeOptions?: GeoRequestOptions,
+    ): Promise<any> {
+      if (typeof spaceIdOrInput === 'string') {
+        const entityIds = entityIdsOrOptions as readonly string[];
+        return requestJson<GeoEntitiesBatchResponse>(
+          `/v1/knowledge/spaces/${normalizeHexId(spaceIdOrInput, 'spaceId')}/entities/batch`,
+          {
+            method: 'POST',
+            body: { entityIds: entityIds.map(id => normalizeHexId(id, 'entityId')) },
+            options: maybeOptions,
+          },
+        );
+      }
       return requestJson<GeoEntitiesCrossSpaceBatchResponse>('/v1/knowledge/entities/batch', {
         method: 'POST',
         body: {
-          spaceIds: input.spaceIds.map(id => normalizeHexId(id, 'spaceId')),
-          entityIds: input.entityIds.map(id => normalizeHexId(id, 'entityId')),
+          spaceIds: spaceIdOrInput.spaceIds.map(id => normalizeHexId(id, 'spaceId')),
+          entityIds: spaceIdOrInput.entityIds.map(id => normalizeHexId(id, 'entityId')),
         },
-        options,
+        options: entityIdsOrOptions as GeoRequestOptions | undefined,
       });
     },
 
@@ -878,12 +869,16 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
       const normalizedTypes = input.typeIds?.length
         ? [...new Set(input.typeIds.map(id => normalizeHexId(id, 'typeId')))].sort()
         : undefined;
-      const primaryTypeId = input.typeId
-        ? normalizeHexId(input.typeId, 'typeId')
-        : normalizedTypes?.[0];
+      const singleTypeId =
+        normalizedTypes && normalizedTypes.length > 1
+          ? undefined
+          : input.typeId
+            ? normalizeHexId(input.typeId, 'typeId')
+            : normalizedTypes?.[0];
+      const multiTypeIds = normalizedTypes && normalizedTypes.length > 1 ? normalizedTypes : undefined;
       const usePost = Boolean(
         normalizedSpaces?.length ||
-          normalizedTypes?.length ||
+          multiTypeIds?.length ||
           input.hydrate !== undefined ||
           input.prefix !== undefined ||
           input.fuzzy !== undefined ||
@@ -895,7 +890,7 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
           input.mode === 'vector' ||
           input.mode === 'hybrid' ||
           input.propertyId ||
-          input.embeddingSpaceId
+          input.embeddingSpaceId,
       );
       if (usePost) {
         return requestJson<GeoSearchResponse>('/v1/knowledge/search', {
@@ -904,8 +899,8 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
             ...(input.query ? { query: input.query } : {}),
             ...(input.spaceId ? { spaceId: normalizeHexId(input.spaceId, 'spaceId') } : {}),
             ...(normalizedSpaces ? { spaceIds: normalizedSpaces } : {}),
-            ...(primaryTypeId ? { typeId: primaryTypeId } : {}),
-            ...(normalizedTypes ? { typeIds: normalizedTypes } : {}),
+            ...(singleTypeId ? { typeId: singleTypeId } : {}),
+            ...(multiTypeIds ? { typeIds: multiTypeIds } : {}),
             ...(input.limit !== undefined ? { limit: input.limit } : {}),
             ...(input.mode ? { mode: input.mode === 'auto' ? 'hybrid' : input.mode } : {}),
             ...(input.hydrate !== undefined
@@ -929,7 +924,7 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
         query: {
           query: input.query,
           space: input.spaceId ? normalizeHexId(input.spaceId, 'spaceId') : undefined,
-          typeId: primaryTypeId,
+          typeId: singleTypeId,
           mode: input.mode,
           limit: input.limit,
         },
@@ -937,39 +932,92 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
       });
     },
 
-    async *subscribe<T = unknown>(
-      input: GeoSubscribeInput,
-      options?: GeoRequestOptions
-    ): AsyncIterable<GeoSubscribeEvent<T>> {
-      const spaceIds = input.spaceIds?.length
-        ? input.spaceIds.map(id => normalizeHexId(id, 'spaceId'))
-        : input.spaceId
-          ? [normalizeHexId(input.spaceId, 'spaceId')]
+    async *subscribe<T = unknown>(query: string, options: GeoSubscribeOptions): AsyncIterable<GeoSubscribeEvent<T>> {
+      const spaceIds = options.spaceIds?.length
+        ? options.spaceIds.map(id => normalizeHexId(id, 'spaceId'))
+        : options.spaceId
+          ? [normalizeHexId(options.spaceId, 'spaceId')]
           : [];
       if (spaceIds.length === 0) {
         throw new Error('subscribe requires spaceId or non-empty spaceIds');
       }
-      const subHeaders: Record<string, string> = { ...options?.headers };
-      if (input.lastEventId !== undefined) {
-        subHeaders['Last-Event-ID'] = String(input.lastEventId);
+      const subHeaders: Record<string, string> = { ...options.headers };
+      if (options.lastEventId !== undefined) {
+        subHeaders['Last-Event-ID'] = String(options.lastEventId);
       }
-      const { response } = await executeFetch('/v1/knowledge/subscribe', {
+      const payload = JSON.stringify({
+        spaceIds,
+        ...(options.lang === 'geoql' ? { doc: query } : { query }),
+        ...(options.params ? { params: options.params } : {}),
+        ...(options.limit !== undefined ? { limit: options.limit } : {}),
+        ...(options.pollIntervalMs !== undefined ? { pollIntervalMs: options.pollIntervalMs } : {}),
+        ...(options.maxEvents !== undefined ? { maxEvents: options.maxEvents } : {}),
+        ...(options.lastEtag ? { lastEtag: options.lastEtag } : {}),
+      });
+      const reqOpts: GeoRequestOptions = {
+        bearer: options.bearer,
+        headers: subHeaders,
+        signal: options.signal,
+        timeoutMs: options.timeoutMs ?? 60 * 60 * 1000,
+        paymentSignature: options.paymentSignature,
+        idempotencyKey: options.idempotencyKey,
+        ifNoneMatch: options.ifNoneMatch,
+        next: options.next,
+      };
+      let { response, url } = await executeFetch('/v1/knowledge/subscribe', {
         method: 'POST',
-        body: JSON.stringify({
-          spaceIds,
-          ...(input.doc ? { doc: input.doc } : { query: input.query }),
-          ...(input.params ? { params: input.params } : {}),
-          ...(input.limit !== undefined ? { limit: input.limit } : {}),
-          ...(input.pollIntervalMs !== undefined ? { pollIntervalMs: input.pollIntervalMs } : {}),
-          ...(input.maxEvents !== undefined ? { maxEvents: input.maxEvents } : {}),
-          ...(input.lastEtag ? { lastEtag: input.lastEtag } : {}),
-        }),
+        body: payload,
         contentType: 'application/json',
         accept: 'text/event-stream',
-        options: { ...options, headers: subHeaders, timeoutMs: options?.timeoutMs ?? 60 * 60 * 1000 },
+        options: reqOpts,
       });
+      if (response.status === 402) {
+        const raw = await response.text().catch(() => '');
+        let parsed: Record<string, unknown> = {};
+        try {
+          if (raw) parsed = JSON.parse(raw) as Record<string, unknown>;
+        } catch {
+          // non-JSON 402 body; fall back to PAYMENT-REQUIRED header
+        }
+        const challenge = parseX402Challenge(parsed, response.headers.get('payment-required'));
+        if (config.onPaymentRequired && !options.paymentSignature) {
+          const sig = await config.onPaymentRequired(challenge, {
+            url,
+            path: '/v1/knowledge/subscribe',
+            method: 'POST',
+          });
+          if (sig && sig.trim().length > 0) {
+            const retried = await executeFetch('/v1/knowledge/subscribe', {
+              method: 'POST',
+              body: payload,
+              contentType: 'application/json',
+              accept: 'text/event-stream',
+              options: { ...reqOpts, paymentSignature: sig.trim() },
+            });
+            response = retried.response;
+          } else {
+            throw new GeoPaymentRequiredError(challenge);
+          }
+        } else {
+          throw new GeoPaymentRequiredError(challenge);
+        }
+      }
       if (!response.ok || !response.body) {
-        throw new GeoRelayError(response.status, 'subscribe_failed');
+        const raw = await response.text().catch(() => '');
+        let parsed: Record<string, unknown> = {};
+        try {
+          if (raw) parsed = JSON.parse(raw) as Record<string, unknown>;
+        } catch {
+          // plain-text error body
+        }
+        const code = typeof parsed.error === 'string' ? parsed.error : `http_${response.status}`;
+        const field = typeof parsed.field === 'string' ? parsed.field : undefined;
+        const message = typeof parsed.message === 'string' ? parsed.message : raw.slice(0, 200) || undefined;
+        throw new GeoRelayError(response.status, code, {
+          field,
+          message,
+          retryAfterMs: parseRetryAfterMs(response.headers.get('retry-after')),
+        });
       }
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
@@ -981,10 +1029,11 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
           const { done, value } = await reader.read();
           if (done) break;
           buf += decoder.decode(value, { stream: true });
-          let idx: number;
-          while ((idx = buf.indexOf('\n')) !== -1) {
+          let idx = buf.indexOf('\n');
+          while (idx !== -1) {
             const line = buf.slice(0, idx).replace(/\r$/, '');
             buf = buf.slice(idx + 1);
+            idx = buf.indexOf('\n');
             if (line === '') {
               if (dataLines.length > 0) {
                 const raw = dataLines.join('\n');
@@ -1020,103 +1069,85 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
 
     branches: {
       list(spaceId, input, options) {
-        return requestJson(
-          `/v1/knowledge/spaces/${normalizeHexId(spaceId, 'spaceId')}/branches`,
-          { query: { status: input?.status }, options }
-        );
+        return requestJson(`/v1/knowledge/spaces/${normalizeHexId(spaceId, 'spaceId')}/branches`, {
+          query: { status: input?.status },
+          options,
+        });
       },
       create(spaceId, input, options) {
-        return requestJson(
-          `/v1/knowledge/spaces/${normalizeHexId(spaceId, 'spaceId')}/branches`,
-          {
-            method: 'POST',
-            body: {
-              name: input.name,
-              visibility: input.visibility ?? 'personal',
-              key: input.key ? normalizeHexId(input.key, 'key') : randomUuidHex(),
-              ...(input.baseVersionSeq !== undefined ? { baseVersionSeq: input.baseVersionSeq } : {}),
-            },
-            options,
-          }
-        );
+        return requestJson(`/v1/knowledge/spaces/${normalizeHexId(spaceId, 'spaceId')}/branches`, {
+          method: 'POST',
+          body: {
+            name: input.name,
+            visibility: input.visibility ?? 'personal',
+            key: input.key ? normalizeHexId(input.key, 'key') : randomUuidHex(),
+            ...(input.baseVersionSeq !== undefined ? { baseVersionSeq: input.baseVersionSeq } : {}),
+          },
+          options,
+        });
       },
       get(branchId, options) {
         return requestJson(`/v1/knowledge/branches/${normalizeHexId(branchId, 'branchId')}`, { options });
       },
       applyEdit(branchId, edit, input, options) {
-        return requestJson(
-          `/v1/knowledge/branches/${normalizeHexId(branchId, 'branchId')}/edit`,
-          {
-            method: 'POST',
-            body: {
-              key: input?.key ? normalizeHexId(input.key, 'key') : randomUuidHex(),
-              edit,
-            },
-            options,
-          }
-        );
+        return requestJson(`/v1/knowledge/branches/${normalizeHexId(branchId, 'branchId')}/edit`, {
+          method: 'POST',
+          body: {
+            key: input?.key ? normalizeHexId(input.key, 'key') : randomUuidHex(),
+            edit,
+          },
+          options,
+        });
       },
       save(branchId, input, options) {
-        return requestJson(
-          `/v1/knowledge/branches/${normalizeHexId(branchId, 'branchId')}/save`,
-          {
-            method: 'POST',
-            body: {
-              expectedHead: input.expectedHead,
-              label: input.label,
-              key: input.key ? normalizeHexId(input.key, 'key') : randomUuidHex(),
-            },
-            options,
-          }
-        );
+        return requestJson(`/v1/knowledge/branches/${normalizeHexId(branchId, 'branchId')}/save`, {
+          method: 'POST',
+          body: {
+            expectedHead: input.expectedHead,
+            label: input.label,
+            key: input.key ? normalizeHexId(input.key, 'key') : randomUuidHex(),
+          },
+          options,
+        });
       },
       discard(branchId, input, options) {
-        return requestJson(
-          `/v1/knowledge/branches/${normalizeHexId(branchId, 'branchId')}/discard`,
-          {
-            method: 'POST',
-            body: {
-              expectedHead: input.expectedHead,
-              key: input.key ? normalizeHexId(input.key, 'key') : randomUuidHex(),
-            },
-            options,
-          }
-        );
+        return requestJson(`/v1/knowledge/branches/${normalizeHexId(branchId, 'branchId')}/discard`, {
+          method: 'POST',
+          body: {
+            expectedHead: input.expectedHead,
+            key: input.key ? normalizeHexId(input.key, 'key') : randomUuidHex(),
+          },
+          options,
+        });
       },
       diff(branchId, input, options) {
-        return requestJson(
-          `/v1/knowledge/branches/${normalizeHexId(branchId, 'branchId')}/diff`,
-          { query: { against: input?.against, cursor: input?.cursor, limit: input?.limit }, options }
-        );
+        return requestJson(`/v1/knowledge/branches/${normalizeHexId(branchId, 'branchId')}/diff`, {
+          query: { against: input?.against, cursor: input?.cursor, limit: input?.limit },
+          options,
+        });
       },
       rebase(branchId, input, options) {
-        return requestJson(
-          `/v1/knowledge/branches/${normalizeHexId(branchId, 'branchId')}/rebase`,
-          {
-            method: 'POST',
-            body: {
-              policy: input?.policy ?? 'fail',
-              key: input?.key ? normalizeHexId(input.key, 'key') : randomUuidHex(),
-            },
-            options,
-          }
-        );
+        return requestJson(`/v1/knowledge/branches/${normalizeHexId(branchId, 'branchId')}/rebase`, {
+          method: 'POST',
+          body: {
+            policy: input?.policy ?? 'fail',
+            key: input?.key ? normalizeHexId(input.key, 'key') : randomUuidHex(),
+          },
+          options,
+        });
       },
       merge(branchId, input, options) {
-        return requestJson(
-          `/v1/knowledge/branches/${normalizeHexId(branchId, 'branchId')}/merge`,
-          {
-            method: 'POST',
-            body: { key: input?.key ? normalizeHexId(input.key, 'key') : randomUuidHex() },
-            options,
-          }
-        );
+        return requestJson(`/v1/knowledge/branches/${normalizeHexId(branchId, 'branchId')}/merge`, {
+          method: 'POST',
+          body: { key: input?.key ? normalizeHexId(input.key, 'key') : randomUuidHex() },
+          options,
+        });
       },
       delete(branchId, options) {
-        return requestJson(
-          `/v1/knowledge/branches/${normalizeHexId(branchId, 'branchId')}`,
-          { method: 'DELETE', options }
-        );
+        return requestJson(`/v1/knowledge/branches/${normalizeHexId(branchId, 'branchId')}`, {
+          method: 'DELETE',
+          options,
+        });
       },
     },
 
@@ -1131,19 +1162,27 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
         });
       },
       propose(branchId, input, options) {
-        return requestJson(
-          `/v1/knowledge/branches/${normalizeHexId(branchId, 'branchId')}/change-requests`,
-          { method: 'POST', body: input, options }
-        );
+        return requestJson(`/v1/knowledge/branches/${normalizeHexId(branchId, 'branchId')}/change-requests`, {
+          method: 'POST',
+          body: input,
+          options,
+        });
       },
-      list(spaceId, input, options) {
-        return requestJson(
-          `/v1/knowledge/spaces/${normalizeHexId(spaceId, 'spaceId')}/change-requests`,
-          { query: { status: input?.status }, options }
-        );
+      async list(spaceId, input, options) {
+        const res = await requestJson<{
+          edits?: readonly GeoChangeRequest[];
+          changeRequests?: readonly GeoChangeRequest[];
+        }>(`/v1/knowledge/spaces/${normalizeHexId(spaceId, 'spaceId')}/change-requests`, {
+          query: { status: input?.status },
+          options,
+        });
+        return { edits: res.edits ?? res.changeRequests ?? [] };
       },
-      inbox(input, options) {
-        return requestJson('/v1/knowledge/change-requests', {
+      async inbox(input, options) {
+        const res = await requestJson<{
+          edits?: readonly GeoChangeRequest[];
+          changeRequests?: readonly GeoChangeRequest[];
+        }>('/v1/knowledge/change-requests', {
           query: {
             role: input?.role,
             status: input?.status,
@@ -1152,63 +1191,68 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
           },
           options,
         });
+        return { edits: res.edits ?? res.changeRequests ?? [] };
       },
       get(editId, options) {
         return requestJson(`/v1/knowledge/change-requests/${normalizeHexId(editId, 'editId')}`, { options });
       },
       diff(editId, input, options) {
-        return requestJson(
-          `/v1/knowledge/change-requests/${normalizeHexId(editId, 'editId')}/diff`,
-          { query: { against: input?.against, cursor: input?.cursor, limit: input?.limit }, options }
-        );
+        return requestJson(`/v1/knowledge/change-requests/${normalizeHexId(editId, 'editId')}/diff`, {
+          query: { against: input?.against, cursor: input?.cursor, limit: input?.limit },
+          options,
+        });
       },
       comments(editId, options) {
-        return requestJson(
-          `/v1/knowledge/change-requests/${normalizeHexId(editId, 'editId')}/comments`,
-          { options }
-        );
+        return requestJson(`/v1/knowledge/change-requests/${normalizeHexId(editId, 'editId')}/comments`, { options });
       },
       addComment(editId, body, options) {
-        return requestJson(
-          `/v1/knowledge/change-requests/${normalizeHexId(editId, 'editId')}/comments`,
-          { method: 'POST', body: { body }, options }
-        );
+        return requestJson(`/v1/knowledge/change-requests/${normalizeHexId(editId, 'editId')}/comments`, {
+          method: 'POST',
+          body: { body },
+          options,
+        });
       },
       update(editId, input, options) {
-        return requestJson(
-          `/v1/knowledge/change-requests/${normalizeHexId(editId, 'editId')}/update`,
-          { method: 'POST', body: input, options }
-        );
+        return requestJson(`/v1/knowledge/change-requests/${normalizeHexId(editId, 'editId')}/update`, {
+          method: 'POST',
+          body: input,
+          options,
+        });
       },
       approve(editId, input, options) {
-        return requestJson(
-          `/v1/knowledge/change-requests/${normalizeHexId(editId, 'editId')}/approve`,
-          { method: 'POST', body: input ?? {}, options }
-        );
+        return requestJson(`/v1/knowledge/change-requests/${normalizeHexId(editId, 'editId')}/approve`, {
+          method: 'POST',
+          body: input ?? {},
+          options,
+        });
       },
       requestChanges(editId, note, options) {
-        return requestJson(
-          `/v1/knowledge/change-requests/${normalizeHexId(editId, 'editId')}/request-changes`,
-          { method: 'POST', body: { note }, options }
-        );
+        return requestJson(`/v1/knowledge/change-requests/${normalizeHexId(editId, 'editId')}/request-changes`, {
+          method: 'POST',
+          body: { note },
+          options,
+        });
       },
       reject(editId, note, options) {
-        return requestJson(
-          `/v1/knowledge/change-requests/${normalizeHexId(editId, 'editId')}/reject`,
-          { method: 'POST', body: { note }, options }
-        );
+        return requestJson(`/v1/knowledge/change-requests/${normalizeHexId(editId, 'editId')}/reject`, {
+          method: 'POST',
+          body: { note },
+          options,
+        });
       },
       merge(editId, options) {
-        return requestJson(
-          `/v1/knowledge/change-requests/${normalizeHexId(editId, 'editId')}/merge`,
-          { method: 'POST', body: {}, options }
-        );
+        return requestJson(`/v1/knowledge/change-requests/${normalizeHexId(editId, 'editId')}/merge`, {
+          method: 'POST',
+          body: {},
+          options,
+        });
       },
       close(editId, options) {
-        return requestJson(
-          `/v1/knowledge/change-requests/${normalizeHexId(editId, 'editId')}/close`,
-          { method: 'POST', body: {}, options }
-        );
+        return requestJson(`/v1/knowledge/change-requests/${normalizeHexId(editId, 'editId')}/close`, {
+          method: 'POST',
+          body: {},
+          options,
+        });
       },
     },
 
@@ -1287,33 +1331,30 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
     },
 
     billing: {
-      getBalance(options) {
+      balance(options) {
         return requestJson<GeoBillingBalance>('/v1/billing/balance', { options });
       },
-      getUsage(options) {
+      usage(options) {
         return requestJson<GeoBillingUsage>('/v1/billing/usage', { options });
       },
-      getReceipts(options) {
+      receipts(options) {
         return requestJson<GeoBillingReceiptsResponse>('/v1/billing/receipts', { options });
       },
-      getAgentCaps(options) {
+      agentCaps(options) {
         return requestJson<GeoAgentCapsResponse>('/v1/billing/agent-caps', { options });
       },
       setAgentCap(tokenId, input, options) {
-        return requestJson<GeoSetAgentCapResponse>(
-          `/v1/billing/agent-caps/${encodeURIComponent(tokenId)}`,
-          {
-            method: 'PUT',
-            body: {
-              capUnits: input.capUnits ?? 0,
-              ...(input.windowMs !== undefined ? { windowMs: input.windowMs } : {}),
-              ...(input.resetUsed !== undefined ? { resetUsed: input.resetUsed } : {}),
-            },
-            options,
-          }
-        );
+        return requestJson<GeoSetAgentCapResponse>(`/v1/billing/agent-caps/${encodeURIComponent(tokenId)}`, {
+          method: 'PUT',
+          body: {
+            capUnits: input.capUnits ?? 0,
+            ...(input.windowMs !== undefined ? { windowMs: input.windowMs } : {}),
+            ...(input.resetUsed !== undefined ? { resetUsed: input.resetUsed } : {}),
+          },
+          options,
+        });
       },
-      topUpX402(paymentSignature, options) {
+      topUp(paymentSignature, options) {
         return requestJson<GeoX402TopUpResult>('/v1/billing/x402/topup', {
           method: 'POST',
           body: {},
@@ -1328,7 +1369,7 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
         const body = new Uint8Array(bytes.byteLength);
         body.set(bytes);
         const query = input.dedup ? { dedup: true } : undefined;
-        const { response, url } = await executeFetch('/v1/files/upload', {
+        let { response, url } = await executeFetch('/v1/files/upload', {
           method: 'POST',
           query,
           body,
@@ -1336,27 +1377,54 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
           accept: 'application/json',
           options,
         });
-        if (response.status === 402 && config.onPaymentRequired && !options?.paymentSignature) {
+        if (response.status === 402) {
           const text = await response.text().catch(() => '');
-          let challenge: GeoX402Challenge;
+          let parsed: Record<string, unknown> = {};
           try {
-            challenge = JSON.parse(text) as GeoX402Challenge;
+            if (text) parsed = JSON.parse(text) as Record<string, unknown>;
           } catch {
-            challenge = { error: 'payment_required', x402Version: 2, accepts: [] };
+            // non-JSON 402 body; fall back to PAYMENT-REQUIRED header
           }
-          const sig = await config.onPaymentRequired(challenge, {
-            url,
-            path: '/v1/files/upload',
-            method: 'POST',
-          });
-          if (sig) {
-            return this.upload(bytes, input, { ...options, paymentSignature: sig });
+          const challenge = parseX402Challenge(parsed, response.headers.get('payment-required'));
+          if (config.onPaymentRequired && !options?.paymentSignature) {
+            const sig = await config.onPaymentRequired(challenge, {
+              url,
+              path: '/v1/files/upload',
+              method: 'POST',
+            });
+            if (sig && sig.trim().length > 0) {
+              const retried = await executeFetch('/v1/files/upload', {
+                method: 'POST',
+                query,
+                body,
+                contentType: input.contentType,
+                accept: 'application/json',
+                options: { ...options, paymentSignature: sig.trim() },
+              });
+              response = retried.response;
+            } else {
+              throw new GeoPaymentRequiredError(challenge);
+            }
+          } else {
+            throw new GeoPaymentRequiredError(challenge);
           }
-          throw new GeoPaymentRequiredError(challenge);
         }
         const text = await response.text().catch(() => '');
         if (!response.ok) {
-          throw new GeoRelayError(response.status, 'file_upload_failed', { message: text });
+          let parsed: Record<string, unknown> = {};
+          try {
+            if (text) parsed = JSON.parse(text) as Record<string, unknown>;
+          } catch {
+            // plain-text error body
+          }
+          const code = typeof parsed.error === 'string' ? parsed.error : 'file_upload_failed';
+          const field = typeof parsed.field === 'string' ? parsed.field : undefined;
+          const message = typeof parsed.message === 'string' ? parsed.message : text || undefined;
+          throw new GeoRelayError(response.status, code, {
+            field,
+            message,
+            retryAfterMs: parseRetryAfterMs(response.headers.get('retry-after')),
+          });
         }
         return JSON.parse(text) as GeoFileUploadResult;
       },
@@ -1413,32 +1481,26 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
         });
       },
       remove(id, options) {
-        return requestJson<{ deleted: boolean; id: string }>(
-          `/v1/webhooks/${encodeURIComponent(id)}`,
-          { method: 'DELETE', options }
-        );
+        return requestJson<{ deleted: boolean; id: string }>(`/v1/webhooks/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+          options,
+        });
       },
       test(id, options) {
-        return requestJson<GeoWebhookTestResult>(
-          `/v1/webhooks/${encodeURIComponent(id)}/test`,
-          { method: 'POST', body: {}, options }
-        );
+        return requestJson<GeoWebhookTestResult>(`/v1/webhooks/${encodeURIComponent(id)}/test`, {
+          method: 'POST',
+          body: {},
+          options,
+        });
       },
     },
 
-    async mcp<T = unknown>(
-      method: string,
-      params?: Record<string, unknown>,
-      options?: GeoRequestOptions
-    ): Promise<T> {
-      const payload = await requestJson<{ result?: T; error?: { code: number; message: string } }>(
-        '/v1/mcp',
-        {
-          method: 'POST',
-          body: { jsonrpc: '2.0', id: 1, method, ...(params ? { params } : {}) },
-          options,
-        }
-      );
+    async mcp<T = unknown>(method: string, params?: Record<string, unknown>, options?: GeoRequestOptions): Promise<T> {
+      const payload = await requestJson<{ result?: T; error?: { code: number; message: string } }>('/v1/mcp', {
+        method: 'POST',
+        body: { jsonrpc: '2.0', id: 1, method, ...(params ? { params } : {}) },
+        options,
+      });
       if (payload.error) {
         throw new GeoRelayError(400, `mcp_${payload.error.code}`, {
           message: payload.error.message,
@@ -1457,7 +1519,7 @@ export async function verifyGeoWebhookSignature(
   payload: string,
   signatureHeader: string,
   secret: string,
-  toleranceSeconds = 300
+  toleranceSeconds = 300,
 ): Promise<boolean> {
   const parts = Object.fromEntries(
     signatureHeader
@@ -1467,7 +1529,7 @@ export async function verifyGeoWebhookSignature(
       .map(part => {
         const eq = part.indexOf('=');
         return eq > 0 ? [part.slice(0, eq), part.slice(eq + 1)] : [part, ''];
-      })
+      }),
   );
   const ts = parts.t;
   const sigHex = parts.v1?.toLowerCase();
@@ -1479,13 +1541,9 @@ export async function verifyGeoWebhookSignature(
     if (Math.abs(nowSec - tsNum) > toleranceSeconds) return false;
   }
   const enc = new TextEncoder();
-  const key = await crypto.subtle.importKey(
-    'raw',
-    enc.encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign']
-  );
+  const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, [
+    'sign',
+  ]);
   const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(`${ts}.${payload}`)));
   let expectedHex = '';
   for (let i = 0; i < mac.length; i++) expectedHex += mac[i]!.toString(16).padStart(2, '0');

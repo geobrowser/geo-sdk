@@ -10,23 +10,34 @@ import {
   type CreateGeoClientParams,
   createGeoClient as createOnchainGeoClientImpl,
 } from './src/client.js';
-import {
-  createGeoClient as createRelayGeoClientImpl,
-  type GeoClient,
-} from './src/relay/client.js';
+import { createGeoClient as createRelayGeoClientImpl, type GeoClient } from './src/relay/client.js';
 import type { GeoClientOptions } from './src/relay/types.js';
 
-// ── Unified `createGeoClient` (dispatches cleanly by `{ network }` vs Relay options) ──
+// ── Unified `createGeoClient` (on-chain `{ network }`, off-chain `{ relayUrl? }`, or BOTH `{ network, relayUrl }`) ──
 export { createGeoClient as createOnchainGeoClient } from './src/client.js';
 export { createGeoClient as createRelayGeoClient } from './src/relay/client.js';
 
+export type UnifiedGeoClientOptions = GeoClientOptions & CreateGeoClientParams;
+export type UnifiedGeoClient = GeoClient &
+  Omit<Client, 'entities'> & {
+    /** Explicit handle to the on-chain client (including `onchain.entities.delete(...)`). */
+    readonly onchain: Client;
+  };
+
 export function createGeoClient(config?: GeoClientOptions & { network?: never }): GeoClient;
+export function createGeoClient(params: UnifiedGeoClientOptions & { relayUrl: string }): UnifiedGeoClient;
 export function createGeoClient(params: CreateGeoClientParams): Client;
 export function createGeoClient(
-  paramsOrConfig?: (GeoClientOptions & { network?: never }) | CreateGeoClientParams,
-): GeoClient | Client {
+  paramsOrConfig?: (GeoClientOptions & { network?: never }) | UnifiedGeoClientOptions | CreateGeoClientParams,
+): GeoClient | UnifiedGeoClient | Client {
   if (paramsOrConfig && 'network' in paramsOrConfig && paramsOrConfig.network !== undefined) {
-    return createOnchainGeoClientImpl(paramsOrConfig as CreateGeoClientParams);
+    const onchain = createOnchainGeoClientImpl(paramsOrConfig as CreateGeoClientParams);
+    if ('relayUrl' in paramsOrConfig && typeof paramsOrConfig.relayUrl === 'string') {
+      const relay = createRelayGeoClientImpl(paramsOrConfig as GeoClientOptions);
+      const { entities: _onchainEntities, ...onchainRest } = onchain;
+      return { ...onchainRest, ...relay, onchain };
+    }
+    return onchain;
   }
   return createRelayGeoClientImpl(paramsOrConfig as GeoClientOptions | undefined);
 }
@@ -71,41 +82,33 @@ export * as Ops from './src/ops/index.js';
 export * as personalSpace from './src/personal-space/index.js';
 export { Position } from './src/position.js';
 export * as Rank from './src/ranks/index.js';
-export { GraphUrl } from './src/scheme.js';
-export { ContentIds, NetworkIds, SystemIds } from './src/system-ids.js';
-export * from './src/types.js';
-export {
-  type CreateGeoWalletClientParams,
-  createGeoWalletClient,
-  type GeoWalletClient,
-  type GeoWalletPublicClient,
-} from './src/wallet.js';
-
 // ── Off-chain / Relay Geo SDK exports ──
 export {
+  type GeoClient,
+  GeoNotModifiedError,
   GeoPaymentRequiredError,
   GeoQueryRefusalError,
   GeoRelayError,
+  isGeoNotModified,
   isGeoQueryRefusal,
   verifyGeoWebhookSignature,
-  type GeoClient,
 } from './src/relay/client.js';
 export { createEdit, GeoEditBuilder, GeoEntityBuilder } from './src/relay/edit-builder.js';
 export {
+  type BuildEntityCardGeoqlOptions,
   buildEntityCardGeoql,
   decodeEntityCardGeoqlPages,
-  type BuildEntityCardGeoqlOptions,
 } from './src/relay/geoql-builder.js';
 export {
-  buildEntityGql,
-  buildRowsGql,
-  parseOrderSpec,
-  parseWhereRules,
   type BuildRowsGqlInput,
   type BuiltRowsGql,
+  buildEntityGql,
+  buildRowsGql,
   type GeoGqlFilterOp,
   type GeoGqlOrderSpec,
   type GeoGqlWhereRule,
+  parseOrderSpec,
+  parseWhereRules,
 } from './src/relay/gql-builder.js';
 export {
   blake2b,
@@ -121,17 +124,26 @@ export {
   randomUuidHex,
   SYS,
 } from './src/relay/identity.js';
+export type * from './src/relay/types.js';
 export {
   BASE_MAINNET_CAIP2,
   BASE_MAINNET_CHAIN_ID,
   BASE_MAINNET_USDC,
   buildEip3009TypedData,
+  type CreateX402PaymentHandlerOptions,
   createX402PaymentHandler,
+  type Eip3009Authorization,
+  type Eip3009TypedData,
   encodeX402PaymentSignature,
   parseEvmChainId,
   randomBytes32Hex,
-  type CreateX402PaymentHandlerOptions,
-  type Eip3009Authorization,
-  type Eip3009TypedData,
 } from './src/relay/x402.js';
-export type * from './src/relay/types.js';
+export { GraphUrl } from './src/scheme.js';
+export { ContentIds, NetworkIds, SystemIds } from './src/system-ids.js';
+export * from './src/types.js';
+export {
+  type CreateGeoWalletClientParams,
+  createGeoWalletClient,
+  type GeoWalletClient,
+  type GeoWalletPublicClient,
+} from './src/wallet.js';

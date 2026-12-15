@@ -104,12 +104,7 @@ function rotr64(x: bigint, n: bigint): bigint {
   return ((x >> n) | ((x << (64n - n)) & MASK64)) & MASK64;
 }
 
-function blake2bCompress(
-  h: bigint[],
-  block: Uint8Array,
-  t: bigint,
-  isLast: boolean
-): void {
+function blake2bCompress(h: bigint[], block: Uint8Array, t: bigint, isLast: boolean): void {
   const m = new Array<bigint>(16);
   for (let i = 0; i < 16; i++) {
     const o = i * 8;
@@ -245,17 +240,12 @@ export function canonicalExternalId(system: string, value: string): string {
           'https://www.wikidata.org/wiki/',
           'http://www.wikidata.org/wiki/',
           'wd:',
-        ])
+        ]),
       )}`;
     case 'ror':
       return stripPrefixes(value, ['https://ror.org/', 'http://ror.org/', 'ror.org/']).toLowerCase();
     case 'doi':
-      return stripPrefixes(value, [
-        'https://doi.org/',
-        'http://doi.org/',
-        'https://dx.doi.org/',
-        'doi:',
-      ])
+      return stripPrefixes(value, ['https://doi.org/', 'http://doi.org/', 'https://dx.doi.org/', 'doi:'])
         .trim()
         .toLowerCase();
     case 'orcid':

@@ -78,10 +78,34 @@ export const EXCLUDED_INTERNAL_TYPE_IDS: ReadonlySet<string> = new Set([
 ]);
 
 export const EXCLUDED_INTERNAL_TYPE_NAMES: ReadonlySet<string> = new Set([
-  'image', 'video', 'audio', 'file', 'textblock', 'datablock', 'data block', 'imageblock',
-  'documentblock', 'columnsblock', 'entityembedblock', 'bookmarkblock', 'blockref', 'block',
-  'space', 'tab', 'page', 'observation', 'countryyear', 'placeyear', 'financialfiling',
-  'lobbyingreport', 'rollcallvote', 'type', 'property', 'dataset', 'embedding space', 'embedding recipe',
+  'image',
+  'video',
+  'audio',
+  'file',
+  'textblock',
+  'datablock',
+  'data block',
+  'imageblock',
+  'documentblock',
+  'columnsblock',
+  'entityembedblock',
+  'bookmarkblock',
+  'blockref',
+  'block',
+  'space',
+  'tab',
+  'page',
+  'observation',
+  'countryyear',
+  'placeyear',
+  'financialfiling',
+  'lobbyingreport',
+  'rollcallvote',
+  'type',
+  'property',
+  'dataset',
+  'embedding space',
+  'embedding recipe',
 ]);
 
 /**
@@ -127,15 +151,13 @@ export function computeDbsfNormalizedScores(rawScores: readonly number[]): numbe
  */
 export function getFusionWeightsForPlan(
   plan: SearchExecutionPlan,
-  hasSpecificQualifier = false
+  hasSpecificQualifier = false,
 ): { readonly graph: number; readonly dense: number; readonly lexical: number } {
   if (plan === 'exact_lookup') {
     return { graph: 0.95, dense: 0.65, lexical: 1.35 };
   }
   if (plan === 'structured_graph') {
-    return hasSpecificQualifier
-      ? { graph: 1.4, dense: 1.3, lexical: 0.95 }
-      : { graph: 1.5, dense: 1.1, lexical: 0.95 };
+    return hasSpecificQualifier ? { graph: 1.4, dense: 1.3, lexical: 0.95 } : { graph: 1.5, dense: 1.1, lexical: 0.95 };
   }
   return { graph: 1.15, dense: 1.45, lexical: 0.9 };
 }
@@ -192,7 +214,7 @@ export function splitHybridWaveContribution(opts: {
  * distinct entity types across top slots.
  */
 export function applyTypeAwareMmr<
-  T extends { readonly score: number; readonly primaryType: string; readonly title: string }
+  T extends { readonly score: number; readonly primaryType: string; readonly title: string },
 >(items: readonly T[], limit: number, lambda = 0.72): T[] {
   if (items.length <= 2) return items.slice(0, limit);
   const pool = items.slice(0, Math.min(items.length, Math.max(limit * 2, 16)));
@@ -270,7 +292,7 @@ export function selectCoherentComparePair<
 >(
   items: readonly T[],
   anchorNorms: readonly [string, string],
-  liveGraph: LiveOntologyGraph | null = null
+  liveGraph: LiveOntologyGraph | null = null,
 ): [number, number] | null {
   if (items.length < 2) return null;
   const [a0, a1] = anchorNorms;
@@ -293,9 +315,7 @@ export function selectCoherentComparePair<
       const sharesType =
         t0.length > 0 &&
         t1.length > 0 &&
-        t0.some(x =>
-          t1.some(y => x === y || isSubtypeOrSame(liveGraph, x, y) || isSubtypeOrSame(liveGraph, y, x))
-        );
+        t0.some(x => t1.some(y => x === y || isSubtypeOrSame(liveGraph, x, y) || isSubtypeOrSame(liveGraph, y, x)));
       const pairScore = p0.e.score + p1.e.score + (sharesType ? 180 : 0);
       if (pairScore > bestPairScore) {
         bestPairScore = pairScore;

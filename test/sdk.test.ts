@@ -6,8 +6,8 @@ import {
   buildRowsGql,
   createEdit,
   createGeoClient,
-  decodeEntityCardGeoqlPages,
   DEFAULT_RELAY_URL,
+  decodeEntityCardGeoqlPages,
   entityId,
   GeoPaymentRequiredError,
   GeoQueryRefusalError,
@@ -25,9 +25,7 @@ const ENTITY_ID = '44444444444444448444444444444444';
 const PROP_ID = '55555555555545558555555555555555';
 const BRANCH_ID = '66666666666646668666666666666666';
 
-function mockFetch(
-  handler: (url: string, init?: RequestInit) => Response | Promise<Response>
-): typeof fetch {
+function mockFetch(handler: (url: string, init?: RequestInit) => Response | Promise<Response>): typeof fetch {
   return ((input: RequestInfo | URL, init?: RequestInit) =>
     Promise.resolve(handler(typeof input === 'string' ? input : input.toString(), init))) as typeof fetch;
 }
@@ -36,9 +34,7 @@ describe('canonical EntityId derivation (bit-for-bit parity with entity_id.py)',
   test('matches Python BLAKE2b-128 UUIDv4 vectors', () => {
     expect(entityId('wikidata', 'Q42')).toBe('cbfab1a0515548228ee3e08d5713c025');
     expect(entityId('wikidata', 'q42')).toBe('cbfab1a0515548228ee3e08d5713c025');
-    expect(entityId('wikidata', 'http://www.wikidata.org/entity/Q42')).toBe(
-      'cbfab1a0515548228ee3e08d5713c025'
-    );
+    expect(entityId('wikidata', 'http://www.wikidata.org/entity/Q42')).toBe('cbfab1a0515548228ee3e08d5713c025');
     expect(entityId('doi', '10.1038/nature12373')).toBe('2d3d9a38cd3b46a79b9fa4d183325d5c');
     expect(entityId('ror', 'https://ror.org/042nb2s44')).toBe('a0289101f05547e4acd50bc82a3917d2');
     expect(entityId('isbn', '978-0-14-044913-6')).toBe('2d720fb58fd54ac1a9ef4123eddfe2a8');
@@ -58,10 +54,8 @@ describe('createEdit declarative geo-graph-edit/v1 builder', () => {
           .type(TYPE_ID)
           .name('Mauna Loa Observatory')
           .description('Atmospheric baseline station.')
-          .setValue(PROP_ID, 3397, 'number', [
-            { property: 'sys.ValidFrom', value: '1957-01-01', valueType: 'date' },
-          ])
-          .setReference(SYS.Type, ENTITY_ID)
+          .setValue(PROP_ID, 3397, 'number', [{ property: 'sys.ValidFrom', value: '1957-01-01', valueType: 'date' }])
+          .setReference(SYS.Type, ENTITY_ID),
       )
       .entity(ENTITY_ID, e => e.remove(PROP_ID))
       .whenExpectedHead(12)
@@ -115,22 +109,54 @@ describe('createGeoClient Relay transport & endpoints', () => {
           return Response.json({ spaceId: SPACE_ID, types: [], properties: [] });
         }
         if (url.includes('/v1/knowledge/query')) {
-          return Response.json({ spaceIds: [SPACE_ID], columns: ['name'], rows: [{ name: 'Kyoto' }], rowCount: 1, hasMore: false, nextCursor: null });
+          return Response.json({
+            spaceIds: [SPACE_ID],
+            columns: ['name'],
+            rows: [{ name: 'Kyoto' }],
+            rowCount: 1,
+            hasMore: false,
+            nextCursor: null,
+          });
         }
         if (url.includes('/v1/knowledge/geoql')) {
-          return Response.json({ spaceIds: [SPACE_ID], pages: [{ columns: ['c0'], rows: [['Kyoto']], rowCount: 1, hasMore: false, nextCursor: null }] });
+          return Response.json({
+            spaceIds: [SPACE_ID],
+            pages: [{ columns: ['c0'], rows: [['Kyoto']], rowCount: 1, hasMore: false, nextCursor: null }],
+          });
         }
         if (url.includes(`/v1/knowledge/spaces/${SPACE_ID}/rows`)) {
-          return Response.json({ spaceId: SPACE_ID, typeId: TYPE_ID, rows: [{ id: ENTITY_ID, name: 'Kyoto' }], hasMore: false, nextCursor: null });
+          return Response.json({
+            spaceId: SPACE_ID,
+            typeId: TYPE_ID,
+            rows: [{ id: ENTITY_ID, name: 'Kyoto' }],
+            hasMore: false,
+            nextCursor: null,
+          });
         }
         if (url.includes(`/v1/knowledge/spaces/${SPACE_ID}/entities/batch`)) {
-          return Response.json({ spaceId: SPACE_ID, entities: [{ spaceId: SPACE_ID, id: ENTITY_ID, name: 'Kyoto', description: null, statements: [], backlinks: [] }] });
+          return Response.json({
+            spaceId: SPACE_ID,
+            entities: [
+              { spaceId: SPACE_ID, id: ENTITY_ID, name: 'Kyoto', description: null, statements: [], backlinks: [] },
+            ],
+          });
         }
         if (url.includes(`/v1/knowledge/spaces/${SPACE_ID}/entities/${ENTITY_ID}`)) {
-          return Response.json({ spaceId: SPACE_ID, id: ENTITY_ID, name: 'Kyoto', description: null, statements: [], backlinks: [] });
+          return Response.json({
+            spaceId: SPACE_ID,
+            id: ENTITY_ID,
+            name: 'Kyoto',
+            description: null,
+            statements: [],
+            backlinks: [],
+          });
         }
         if (url.includes('/v1/knowledge/search')) {
-          return Response.json({ query: 'Kyoto', spaceId: SPACE_ID, results: [{ id: ENTITY_ID, spaceId: SPACE_ID, spaceName: 'Travel', score: 2.5, snippet: 'Kyoto' }] });
+          return Response.json({
+            query: 'Kyoto',
+            spaceId: SPACE_ID,
+            results: [{ id: ENTITY_ID, spaceId: SPACE_ID, spaceName: 'Travel', score: 2.5, snippet: 'Kyoto' }],
+          });
         }
         return Response.json({ ok: true });
       }),
@@ -180,7 +206,7 @@ describe('createGeoClient Relay transport & endpoints', () => {
     const client = createGeoClient({
       relayUrl: 'https://relay.example.org',
       auth: 'geo_agt_123',
-      fetch: mockFetch((url) => {
+      fetch: mockFetch(url => {
         if (url.endsWith(`/v1/knowledge/branches/${BRANCH_ID}/edit`)) {
           return Response.json({ headSeq: 2, statementCount: 1 });
         }
@@ -194,7 +220,9 @@ describe('createGeoClient Relay transport & endpoints', () => {
       }),
     });
 
-    const edit = createEdit().entity('$x', e => e.name('Test')).build();
+    const edit = createEdit()
+      .entity('$x', e => e.name('Test'))
+      .build();
     const applied = await client.branches.applyEdit(BRANCH_ID, edit);
     expect(applied.headSeq).toBe(2);
 
@@ -230,7 +258,13 @@ describe('createGeoClient Relay transport & endpoints', () => {
         const h = new Headers(init?.headers);
         if (url.endsWith('/v1/billing/x402/topup')) {
           expect(h.get('payment-signature')).toBe('valid-x402:topup');
-          return Response.json({ credited: 1000, creditsRemaining: 1000, freeRemaining: 0, freeLimit: 500, resetAt: 9999 });
+          return Response.json({
+            credited: 1000,
+            creditsRemaining: 1000,
+            freeRemaining: 0,
+            freeLimit: 500,
+            resetAt: 9999,
+          });
         }
         if (!h.get('payment-signature')) {
           return new Response(
@@ -248,12 +282,19 @@ describe('createGeoClient Relay transport & endpoints', () => {
                 },
               ],
             }),
-            { status: 402, headers: { 'Content-Type': 'application/json', 'PAYMENT-REQUIRED': 'b64==' } }
+            { status: 402, headers: { 'Content-Type': 'application/json', 'PAYMENT-REQUIRED': 'b64==' } },
           );
         }
         expect(h.get('payment-signature')).toBe('valid-x402:sig-1');
         return new Response(
-          JSON.stringify({ spaceIds: [SPACE_ID], columns: ['name'], rows: [{ name: 'Kyoto' }], rowCount: 1, hasMore: false, nextCursor: null }),
+          JSON.stringify({
+            spaceIds: [SPACE_ID],
+            columns: ['name'],
+            rows: [{ name: 'Kyoto' }],
+            rowCount: 1,
+            hasMore: false,
+            nextCursor: null,
+          }),
           {
             status: 200,
             headers: {
@@ -263,7 +304,7 @@ describe('createGeoClient Relay transport & endpoints', () => {
               'X-Geo-Credits-Remaining': '995',
               'PAYMENT-RESPONSE': 'settled-tx',
             },
-          }
+          },
         );
       }),
     });
@@ -279,17 +320,18 @@ describe('createGeoClient Relay transport & endpoints', () => {
       paymentResponse: 'settled-tx',
     });
 
-    const topup = await client.billing.topUpX402('valid-x402:topup');
+    const topup = await client.billing.topUp('valid-x402:topup');
     expect(topup.credited).toBe(1000);
 
     // Without onPaymentRequired, 402 throws GeoPaymentRequiredError with parsed challenge.
     const unpaid = createGeoClient({
       relayUrl: 'https://relay.example.org',
-      fetch: mockFetch(() =>
-        new Response(JSON.stringify({ error: 'allotment_exceeded', x402Version: 2, accepts: [] }), {
-          status: 402,
-          headers: { 'Content-Type': 'application/json' },
-        })
+      fetch: mockFetch(
+        () =>
+          new Response(JSON.stringify({ error: 'allotment_exceeded', x402Version: 2, accepts: [] }), {
+            status: 402,
+            headers: { 'Content-Type': 'application/json' },
+          }),
       ),
     });
     let err402: unknown;
@@ -334,10 +376,9 @@ describe('ISO GQL Space App query builder', () => {
     const textRules = parseWhereRules(JSON.stringify([{ property: PROP_ID, op: 'eq', value: rawHex }]));
     expect(textRules[0]?.isReference).toBe(false);
 
-    const schemaRules = parseWhereRules(
-      JSON.stringify([{ property: PROP_ID, op: 'eq', value: rawHex }]),
-      { [PROP_ID]: 'Reference' }
-    );
+    const schemaRules = parseWhereRules(JSON.stringify([{ property: PROP_ID, op: 'eq', value: rawHex }]), {
+      [PROP_ID]: 'Reference',
+    });
     expect(schemaRules[0]?.isReference).toBe(true);
 
     const prefixed = parseWhereRules(JSON.stringify([{ property: PROP_ID, op: 'eq', value: `id:${rawHex}` }]));
@@ -375,7 +416,7 @@ describe('GeoQL entity dossier builder/decoder & async paginators', () => {
           nextCursor: null,
         },
       ],
-      { spaceId: SPACE_ID, entityId: ENTITY_ID }
+      { spaceId: SPACE_ID, entityId: ENTITY_ID },
     );
 
     expect(card.name).toBe('Kyoto');
@@ -482,7 +523,20 @@ describe('unified @geoprotocol/geo-sdk root (on-chain + off-chain)', () => {
     expect(typeof relay.edits.publish).toBe('function');
     expect(typeof relay.edits.propose).toBe('function');
     expect(typeof relay.files.upload).toBe('function');
-    expect(typeof relay.billing.getBalance).toBe('function');
+    expect(typeof relay.billing.balance).toBe('function');
+
+    // Combined single-instance client (`{ network, relayUrl }`) exposes BOTH on-chain and off-chain APIs
+    const unified = root.createGeoClient({
+      network: root.GeoTestnetConfig,
+      relayUrl: 'https://relay.example.test',
+    });
+    expect(unified.relayUrl).toBe('https://relay.example.test');
+    expect(unified.network.id).toBe(root.GeoTestnetConfig.id);
+    expect(typeof unified.query).toBe('function');
+    expect(typeof unified.search).toBe('function');
+    expect(typeof unified.personalSpaces.publishEdit).toBe('function');
+    expect(typeof unified.daoSpaces.proposeEdit).toBe('function');
+    expect(typeof unified.onchain.entities.delete).toBe('function');
 
     // Both on-chain Ops/personalSpace/daoSpace AND off-chain createEdit/buildRowsGql/entityId coexist on root
     expect(typeof root.Ops.entities.create).toBe('function');
@@ -491,5 +545,114 @@ describe('unified @geoprotocol/geo-sdk root (on-chain + off-chain)', () => {
     expect(typeof root.createEdit).toBe('function');
     expect(typeof root.buildRowsGql).toBe('function');
     expect(typeof root.entityId).toBe('function');
+  });
+
+  test('304 Not Modified, files.upload header x402, subscribe 402 retry, search multi-type & edits.list normalization', async () => {
+    const root = await import('../index.js');
+    const seenBodies: Record<string, unknown>[] = [];
+    let subAttempts = 0;
+    let fileAttempts = 0;
+    const headerChallenge = Buffer.from(
+      JSON.stringify({
+        error: 'payment_required',
+        x402Version: 2,
+        accepts: [
+          {
+            scheme: 'exact',
+            network: 'eip155:8453',
+            maxAmountRequired: '10000',
+            asset: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+            payTo: '0x3Ed6F949129f60F921b4b41C6665D40AF6302526',
+          },
+        ],
+      }),
+    ).toString('base64');
+
+    const client = root.createGeoClient({
+      relayUrl: 'https://relay.example.test',
+      onPaymentRequired: async challenge => {
+        expect(challenge.accepts.length).toBeGreaterThan(0);
+        return 'paid-sig';
+      },
+      fetch: mockFetch((url, init) => {
+        const h = new Headers(init?.headers);
+        if (typeof init?.body === 'string') {
+          try {
+            seenBodies.push(JSON.parse(init.body) as Record<string, unknown>);
+          } catch {
+            // ignore non-JSON
+          }
+        }
+        if (url.endsWith('/schema')) {
+          return new Response(null, { status: 304, headers: { ETag: '"s-42"' } });
+        }
+        if (url.endsWith('/v1/files/upload')) {
+          fileAttempts += 1;
+          if (!h.get('payment-signature')) {
+            return new Response('', { status: 402, headers: { 'PAYMENT-REQUIRED': headerChallenge } });
+          }
+          return Response.json({
+            blake3: 'c'.repeat(64),
+            ref: `blake3:${'c'.repeat(64)}`,
+            url: `https://f.geobrowser.io/${'c'.repeat(64)}`,
+            contentType: 'application/pdf',
+            size: 4,
+            costUnits: 10,
+            deduplicated: false,
+          });
+        }
+        if (url.endsWith('/v1/knowledge/subscribe')) {
+          subAttempts += 1;
+          if (!h.get('payment-signature')) {
+            return new Response('', { status: 402, headers: { 'PAYMENT-REQUIRED': headerChallenge } });
+          }
+          return new Response('id: 1\nevent: snapshot\ndata: {"seq":1,"kind":"gql","result":{"rowCount":1}}\n\n', {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' },
+          });
+        }
+        if (url.endsWith('/v1/knowledge/search')) {
+          return Response.json({ query: 'orgs', results: [] });
+        }
+        if (url.endsWith('/change-requests')) {
+          return Response.json({ changeRequests: [{ id: ENTITY_ID, status: 'open', title: 'Edit 1' }] });
+        }
+        return Response.json({});
+      }),
+    });
+
+    // 1. 304 throws typed GeoNotModifiedError with etag
+    let err304: unknown;
+    try {
+      await client.spaces.schema(SPACE_ID, { ifNoneMatch: '"s-42"' });
+    } catch (e) {
+      err304 = e;
+    }
+    expect(root.isGeoNotModified(err304)).toBe(true);
+    expect((err304 as InstanceType<typeof root.GeoNotModifiedError>).etag).toBe('"s-42"');
+
+    // 2. files.upload parses header-only PAYMENT-REQUIRED x402 challenge & retries once
+    const uploaded = await client.files.upload(new Uint8Array([1, 2, 3, 4]), { contentType: 'application/pdf' });
+    expect(fileAttempts).toBe(2);
+    expect(uploaded.contentType).toBe('application/pdf');
+
+    // 3. subscribe retries on 402 using header-only PAYMENT-REQUIRED challenge
+    const evs: string[] = [];
+    for await (const ev of client.subscribe('MATCH (n) RETURN n LIMIT 1', { spaceId: SPACE_ID })) {
+      evs.push(ev.event);
+    }
+    expect(subAttempts).toBe(2);
+    expect(evs).toEqual(['snapshot']);
+
+    // 4. search sends ONLY typeIds (not redundant typeId) when > 1 type ID is passed
+    await client.search({ query: 'orgs', spaceId: SPACE_ID, typeIds: [PROP_ID, TYPE_ID] });
+    const searchBody = seenBodies.find(b => b.query === 'orgs');
+    expect(searchBody?.typeId).toBeUndefined();
+    expect(searchBody?.typeIds).toEqual([TYPE_ID, PROP_ID].sort());
+
+    // 5. edits.list normalizes `{ changeRequests }` -> `{ edits }`
+    const listed = await client.edits.list(SPACE_ID);
+    expect(listed.edits).toHaveLength(1);
+    expect(listed.edits[0]?.title).toBe('Edit 1');
   });
 });

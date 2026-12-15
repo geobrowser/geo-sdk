@@ -1,28 +1,30 @@
 export {
   createGeoClient,
+  type GeoClient,
+  GeoNotModifiedError,
   GeoPaymentRequiredError,
   GeoQueryRefusalError,
   GeoRelayError,
+  isGeoNotModified,
   isGeoQueryRefusal,
   verifyGeoWebhookSignature,
-  type GeoClient,
 } from './client.js';
 export { createEdit, GeoEditBuilder, GeoEntityBuilder } from './edit-builder.js';
 export {
+  type BuildEntityCardGeoqlOptions,
   buildEntityCardGeoql,
   decodeEntityCardGeoqlPages,
-  type BuildEntityCardGeoqlOptions,
 } from './geoql-builder.js';
 export {
-  buildEntityGql,
-  buildRowsGql,
-  parseOrderSpec,
-  parseWhereRules,
   type BuildRowsGqlInput,
   type BuiltRowsGql,
+  buildEntityGql,
+  buildRowsGql,
   type GeoGqlFilterOp,
   type GeoGqlOrderSpec,
   type GeoGqlWhereRule,
+  parseOrderSpec,
+  parseWhereRules,
 } from './gql-builder.js';
 export {
   blake2b,
@@ -38,17 +40,17 @@ export {
   randomUuidHex,
   SYS,
 } from './identity.js';
+export type * from './types.js';
 export {
   BASE_MAINNET_CAIP2,
   BASE_MAINNET_CHAIN_ID,
   BASE_MAINNET_USDC,
   buildEip3009TypedData,
+  type CreateX402PaymentHandlerOptions,
   createX402PaymentHandler,
+  type Eip3009Authorization,
+  type Eip3009TypedData,
   encodeX402PaymentSignature,
   parseEvmChainId,
   randomBytes32Hex,
-  type CreateX402PaymentHandlerOptions,
-  type Eip3009Authorization,
-  type Eip3009TypedData,
 } from './x402.js';
-export type * from './types.js';

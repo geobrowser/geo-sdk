@@ -82,18 +82,18 @@ describe('@geoprotocol/geo-sdk v2.1.0 APIs', () => {
       }) as typeof fetch,
     });
 
-    const bal = await client.billing.getBalance();
+    const bal = await client.billing.balance();
     expect(bal.freeRemaining).toBe(9750);
     expect(bal.creditsRemaining).toBe(200000);
 
-    const rec = await client.billing.getReceipts();
+    const rec = await client.billing.receipts();
     expect(rec.receipts[0]?.txHash).toBe('0xabc123');
 
     const cap = await client.billing.setAgentCap('tok1', { capUnits: 50000 });
     expect(cap.capUnits).toBe(50000);
     expect(cap.removed).toBe(false);
 
-    const caps = await client.billing.getAgentCaps();
+    const caps = await client.billing.agentCaps();
     expect(caps.caps).toHaveLength(1);
     expect(seen.map(s => s.method)).toEqual(['GET', 'GET', 'PUT', 'GET']);
   });
@@ -132,7 +132,7 @@ describe('@geoprotocol/geo-sdk v2.1.0 APIs', () => {
       }) as typeof fetch,
     });
 
-    const batch = await client.entitiesCrossSpace({ spaceIds: [SPACE_A, SPACE_B], entityIds: [ENTITY_1] });
+    const batch = await client.entities({ spaceIds: [SPACE_A, SPACE_B], entityIds: [ENTITY_1] });
     expect(batch.spaceIds).toEqual([SPACE_A, SPACE_B]);
 
     await client.search({
@@ -150,7 +150,7 @@ describe('@geoprotocol/geo-sdk v2.1.0 APIs', () => {
     expect(calls[2]?.url).toContain('dryRun=true');
 
     const events: { event: string; seq?: number }[] = [];
-    for await (const ev of client.subscribe({ spaceId: SPACE_A, query: 'MATCH (n) RETURN n.Name LIMIT 5' })) {
+    for await (const ev of client.subscribe('MATCH (n) RETURN n.Name LIMIT 5', { spaceId: SPACE_A })) {
       events.push({ event: ev.event, seq: ev.seq });
     }
     expect(events).toEqual([
@@ -182,7 +182,7 @@ describe('@geoprotocol/geo-sdk v2.1.0 APIs', () => {
           },
         ],
       },
-      { url: 'https://relay.geobrowser.io/v1/knowledge/query', path: '/v1/knowledge/query', method: 'POST' }
+      { url: 'https://relay.geobrowser.io/v1/knowledge/query', path: '/v1/knowledge/query', method: 'POST' },
     );
     expect(typeof okProof).toBe('string');
     const decoded = JSON.parse(Buffer.from(okProof!, 'base64').toString('utf8'));
@@ -206,12 +206,12 @@ describe('@geoprotocol/geo-sdk v2.1.0 APIs', () => {
           },
         ],
       },
-      { url: 'https://relay.geobrowser.io/v1/knowledge/query', path: '/v1/knowledge/query', method: 'POST' }
+      { url: 'https://relay.geobrowser.io/v1/knowledge/query', path: '/v1/knowledge/query', method: 'POST' },
     );
     expect(refused).toBeNull();
   });
 
-  test('v2.2.0 billing.getUsage, files.upload (with 402 auto-retry), and files.presign', async () => {
+  test('v2.2.0 billing.usage, files.upload (with 402 auto-retry), and files.presign', async () => {
     let uploadAttempts = 0;
     const seen: { method: string; url: string; contentType: string | null; payment: string | null }[] = [];
     const client = createGeoClient({
@@ -269,7 +269,7 @@ describe('@geoprotocol/geo-sdk v2.1.0 APIs', () => {
                   },
                 ],
               },
-              { status: 402 }
+              { status: 402 },
             );
           }
           return Response.json({
@@ -301,16 +301,15 @@ describe('@geoprotocol/geo-sdk v2.1.0 APIs', () => {
       }) as typeof fetch,
     });
 
-    const usage = await client.billing.getUsage();
+    const usage = await client.billing.usage();
     expect(usage.windowDays).toBe(14);
     expect(usage.totalUnits).toBe(125);
     expect(usage.byCategory.media).toBe(10);
     expect(usage.daily[0]?.day).toBe('2026-12-11');
 
-    const uploaded = await client.files.upload(
-      new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-      { contentType: 'image/png' }
-    );
+    const uploaded = await client.files.upload(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), {
+      contentType: 'image/png',
+    });
     expect(uploadAttempts).toBe(2);
     expect(uploaded.ref).toBe(`blake3:${'a'.repeat(64)}`);
     expect(uploaded.costUnits).toBe(10);
@@ -379,7 +378,7 @@ describe('@geoprotocol/geo-sdk v2.1.0 APIs', () => {
         if (url.endsWith('/v1/knowledge/subscribe')) {
           return new Response(
             'id: 7\nevent: synced\ndata: {"seq":7,"kind":"gql","etag":"\\"g-abc\\"","unchanged":true}\n\n',
-            { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
+            { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
           );
         }
         return Response.json({});
@@ -406,9 +405,8 @@ describe('@geoprotocol/geo-sdk v2.1.0 APIs', () => {
     expect(hook.secret).toStartWith('whsec_');
 
     const events: { event: string; unchanged?: boolean }[] = [];
-    for await (const ev of client.subscribe({
+    for await (const ev of client.subscribe('MATCH (n) RETURN n LIMIT 1', {
       spaceId: SPACE_A,
-      query: 'MATCH (n) RETURN n LIMIT 1',
       lastEventId: 7,
       lastEtag: '"g-abc"',
     })) {
@@ -426,7 +424,7 @@ describe('@geoprotocol/geo-sdk v2.1.0 APIs', () => {
       enc.encode(hook.secret),
       { name: 'HMAC', hash: 'SHA-256' },
       false,
-      ['sign']
+      ['sign'],
     );
     const mac = new Uint8Array(await crypto.subtle.sign('HMAC', cryptoKey, enc.encode(`${ts}.${payload}`)));
     const hex = Array.from(mac, b => b.toString(16).padStart(2, '0')).join('');

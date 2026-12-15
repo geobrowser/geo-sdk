@@ -7,11 +7,7 @@
 
 import { extractNegatedTerms } from './lexicon.js';
 import type { DynamicOntologyIndex } from './ontology.js';
-import {
-  parseSemanticPlanJson,
-  type SingleShotSemanticPlan,
-  type StructuredQueryIr,
-} from './plan-ir.js';
+import { parseSemanticPlanJson, type SingleShotSemanticPlan, type StructuredQueryIr } from './plan-ir.js';
 import { BoundedTtlCache } from './state-machines.js';
 
 export interface RerankableCandidate {
@@ -179,7 +175,7 @@ export function isStructuredIrLlmConfigured(explicitKey?: string): boolean {
     (
       explicitKey ??
       (readServerEnv('GROQ_API_KEY') || readServerEnv('CEREBRAS_API_KEY') || readServerEnv('OPENAI_API_KEY'))
-    ).trim()
+    ).trim(),
   );
 }
 
@@ -254,7 +250,8 @@ export async function decomposeComplexQueryToIr(opts: {
       Array.isArray(v)
         ? v.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map(x => x.trim().toLowerCase())
         : [];
-    const targetType = typeof parsed.targetType === 'string' && parsed.targetType.trim() ? parsed.targetType.trim() : undefined;
+    const targetType =
+      typeof parsed.targetType === 'string' && parsed.targetType.trim() ? parsed.targetType.trim() : undefined;
     const location = typeof parsed.location === 'string' && parsed.location.trim() ? parsed.location.trim() : undefined;
     const creator = typeof parsed.creator === 'string' && parsed.creator.trim() ? parsed.creator.trim() : undefined;
     const minYear =

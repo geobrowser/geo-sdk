@@ -33,9 +33,9 @@ import {
   resolveCreatorEdgeIds,
   SearchCancellationTree,
   SearchPipelineTracker,
+  SingleflightGroup,
   selectCoherentComparePair,
   setCachedLiveOntologyGraphForTests,
-  SingleflightGroup,
   splitHybridWaveContribution,
   tokenize,
   warmLiveOntologyGraph,
@@ -186,7 +186,7 @@ describe('@geoprotocol/geo-sdk/search state machines & bounded structures', () =
               { index: 0, relevance_score: 0.35 },
             ],
           }),
-          { status: 200 }
+          { status: 200 },
         );
       }) as typeof fetch,
     });
@@ -196,7 +196,10 @@ describe('@geoprotocol/geo-sdk/search state machines & bounded structures', () =
 
   test('SearchPipelineTracker enforces monotonic stage progression', () => {
     let t = 0;
-    const tracker = new SearchPipelineTracker(() => (t += 10));
+    const tracker = new SearchPipelineTracker(() => {
+      t += 10;
+      return t;
+    });
     tracker.transitionTo('resolve_slots');
     tracker.transitionTo('dispatch_waves');
     tracker.transitionTo('score_and_fuse');
@@ -222,7 +225,9 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
     expect(plans.length).toBeGreaterThanOrEqual(1);
     // Must normalize München -> Munich AND guard NULL descriptions in 3-valued GQL WHERE
     expect(Object.values(plans[0]!.params)).toContain('Munich');
-    expect(plans[0]!.query).toContain(`(n.\`${SYS.Description}\` IS NULL OR NOT toLower(n.\`${SYS.Description}\`) CONTAINS`);
+    expect(plans[0]!.query).toContain(
+      `(n.\`${SYS.Description}\` IS NULL OR NOT toLower(n.\`${SYS.Description}\`) CONTAINS`,
+    );
 
     const personType = ontology.typesByPhrase.get('person')![0]!;
     const roleScan = compileRoleScanToGql({
@@ -268,7 +273,7 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
         },
       ],
       [SYS.Name],
-      '188e877b939f4e0aa7b3575ff8e7235d'
+      '188e877b939f4e0aa7b3575ff8e7235d',
     );
     expect(decoded[0]?.sourceSpace).toBe('298fc8f58a6c4929b2f0430f8c03adce');
   });
@@ -323,10 +328,16 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
               // Rank 3 with single-leg RRF score 1/63 (~0.01587) where legacy Relay put ordinal=3 in matchedLegs!
               { id: '11111111111141118111111111111111', name: 'Single Leg Hit', score: 1 / 63, matchedLegs: 3 },
               // True dual-leg RRF score 1/61 + 1/62 (~0.03252 > 1/61)
-              { id: '22222222222242228222222222222222', name: 'Dual Leg Hit', score: 1 / 61 + 1 / 62, ordinal: 1, matchedLegs: 3 },
+              {
+                id: '22222222222242228222222222222222',
+                name: 'Dual Leg Hit',
+                score: 1 / 61 + 1 / 62,
+                ordinal: 1,
+                matchedLegs: 3,
+              },
             ],
           }),
-          { status: 200 }
+          { status: 200 },
         )) as typeof fetch,
     });
     const singleLeg = hits.find(h => h.name === 'Single Leg Hit');
@@ -359,7 +370,7 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
         { id: '2', title: 'Paris Metro', primaryType: 'city', score: 95 },
         { id: '3', title: 'Paris, Texas', primaryType: 'film', score: 92 },
       ],
-      2
+      2,
     );
     expect(mmr.map(x => x.id)).toEqual(['1', '3']);
 
@@ -415,7 +426,7 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
       const graph = await warmLiveOntologyGraph({
         force: true,
         relayOrigin: 'https://relay.example.test',
-        fetchImpl: (async (url) => {
+        fetchImpl: (async url => {
           expect(String(url)).toBe('https://relay.example.test/v1/knowledge/ontology');
           ontologyGetCount++;
           return new Response(JSON.stringify(mockSchema), { status: 200 });
@@ -458,7 +469,11 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
         ontology: artOnt,
         targetType: vgIntent.matchedTypes[0]!,
         projectedProps: [SYS.Name],
-        creatorProps: resolveCreatorEdgeIds({ creatorVerb: vgIntent.creatorVerb, targetType: vgIntent.matchedTypes[0], ontology: artOnt }),
+        creatorProps: resolveCreatorEdgeIds({
+          creatorVerb: vgIntent.creatorVerb,
+          targetType: vgIntent.matchedTypes[0],
+          ontology: artOnt,
+        }),
       });
       expect(vgPlans[0]?.query).toContain('CONTAINS toLower($p0)');
 
@@ -485,7 +500,7 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
           { name: 'Inception', score: 295, typeIds: ['22222222222242228222222222222222'] },
         ],
         ['inception', 'interstellar'],
-        graph
+        graph,
       );
       expect(pair).toEqual([2, 1]);
 
@@ -541,7 +556,7 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
                   },
                 ],
               }),
-              { status: 200 }
+              { status: 200 },
             );
           }) as typeof fetch,
         });
@@ -567,7 +582,15 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
         apiKey: 'pa-test',
         fetchImpl: (async (_url, init) => {
           capturedRerankModel = (JSON.parse(String(init?.body ?? '{}')) as { model?: string }).model ?? '';
-          return new Response(JSON.stringify({ data: [{ index: 1, relevance_score: 0.8 }, { index: 0, relevance_score: 0.4 }] }), { status: 200 });
+          return new Response(
+            JSON.stringify({
+              data: [
+                { index: 1, relevance_score: 0.8 },
+                { index: 0, relevance_score: 0.4 },
+              ],
+            }),
+            { status: 200 },
+          );
         }) as typeof fetch,
       });
       expect(capturedRerankModel).toBe('rerank-2.5-lite');

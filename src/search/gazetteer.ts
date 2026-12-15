@@ -79,27 +79,150 @@ export class GazetteerStore {
 const SMALL_CONNECTORS = new Set(['of', 'the', 'and', 'de', 'da', 'di', 'du', 'le', 'la', 'les', 'el']);
 
 export const PRE_NOMINAL_DEMONYMS: ReadonlySet<string> = new Set([
-  'african', 'american', 'argentinian', 'asian', 'australian', 'austrian', 'belgian', 'brazilian',
-  'british', 'canadian', 'caribbean', 'chinese', 'danish', 'dutch', 'eastern', 'egyptian', 'english',
-  'ethiopian', 'european', 'finnish', 'french', 'german', 'greek', 'indian', 'irish', 'italian',
-  'japanese', 'korean', 'latin', 'lebanese', 'mediterranean', 'mexican', 'moroccan', 'nordic',
-  'northern', 'norwegian', 'peruvian', 'polish', 'portuguese', 'russian', 'scandinavian', 'scottish',
-  'southern', 'spanish', 'swedish', 'swiss', 'thai', 'turkish', 'vietnamese', 'western',
+  'african',
+  'american',
+  'argentinian',
+  'asian',
+  'australian',
+  'austrian',
+  'belgian',
+  'brazilian',
+  'british',
+  'canadian',
+  'caribbean',
+  'chinese',
+  'danish',
+  'dutch',
+  'eastern',
+  'egyptian',
+  'english',
+  'ethiopian',
+  'european',
+  'finnish',
+  'french',
+  'german',
+  'greek',
+  'indian',
+  'irish',
+  'italian',
+  'japanese',
+  'korean',
+  'latin',
+  'lebanese',
+  'mediterranean',
+  'mexican',
+  'moroccan',
+  'nordic',
+  'northern',
+  'norwegian',
+  'peruvian',
+  'polish',
+  'portuguese',
+  'russian',
+  'scandinavian',
+  'scottish',
+  'southern',
+  'spanish',
+  'swedish',
+  'swiss',
+  'thai',
+  'turkish',
+  'vietnamese',
+  'western',
 ]);
 
 export const GEO_VENUE_TYPE_NAMES: ReadonlySet<string> = new Set([
-  'restaurant', 'cafe', 'bar', 'hotel', 'museum', 'landmark', 'building', 'nationalpark',
-  'hikingtrail', 'university', 'sportsteam', 'company', 'destination', 'neighborhood', 'city',
+  'restaurant',
+  'cafe',
+  'bar',
+  'hotel',
+  'museum',
+  'landmark',
+  'building',
+  'nationalpark',
+  'hikingtrail',
+  'university',
+  'sportsteam',
+  'company',
+  'destination',
+  'neighborhood',
+  'city',
 ]);
 
 export const FOOD_TITLE_STOPWORDS: ReadonlySet<string> = new Set([
-  'classic', 'authentic', 'traditional', 'crispy', 'homemade', 'simple', 'easy', 'quick', 'best',
-  'basic', 'fresh', 'hot', 'cold', 'sweet', 'sour', 'spicy', 'roasted', 'baked', 'fried', 'grilled',
-  'braised', 'steamed', 'smoked', 'slow', 'cooked', 'sauce', 'soup', 'broth', 'stock', 'dough',
-  'crust', 'oil', 'butter', 'cream', 'milk', 'water', 'salt', 'sugar', 'spice', 'herb', 'style',
-  'hour', 'mother', 'artisan', 'country', 'savory', 'aromatic', 'soft', 'hard', 'green', 'red',
-  'white', 'black', 'brown', 'golden', 'pork', 'beef', 'chicken', 'shrimp', 'egg', 'meat', 'dish',
-  'dishes', 'recipe', 'recipes', 'food', 'meal', 'bowl', 'plate', 'pot', 'pan', 'new', 'york',
+  'classic',
+  'authentic',
+  'traditional',
+  'crispy',
+  'homemade',
+  'simple',
+  'easy',
+  'quick',
+  'best',
+  'basic',
+  'fresh',
+  'hot',
+  'cold',
+  'sweet',
+  'sour',
+  'spicy',
+  'roasted',
+  'baked',
+  'fried',
+  'grilled',
+  'braised',
+  'steamed',
+  'smoked',
+  'slow',
+  'cooked',
+  'sauce',
+  'soup',
+  'broth',
+  'stock',
+  'dough',
+  'crust',
+  'oil',
+  'butter',
+  'cream',
+  'milk',
+  'water',
+  'salt',
+  'sugar',
+  'spice',
+  'herb',
+  'style',
+  'hour',
+  'mother',
+  'artisan',
+  'country',
+  'savory',
+  'aromatic',
+  'soft',
+  'hard',
+  'green',
+  'red',
+  'white',
+  'black',
+  'brown',
+  'golden',
+  'pork',
+  'beef',
+  'chicken',
+  'shrimp',
+  'egg',
+  'meat',
+  'dish',
+  'dishes',
+  'recipe',
+  'recipes',
+  'food',
+  'meal',
+  'bowl',
+  'plate',
+  'pot',
+  'pan',
+  'new',
+  'york',
 ]);
 
 /**
@@ -109,7 +232,7 @@ export const FOOD_TITLE_STOPWORDS: ReadonlySet<string> = new Set([
 export function matchPlaceAbbreviation(
   phrase: string,
   entries: readonly PlaceAuthorityEntry[],
-  limit = 6
+  limit = 6,
 ): Array<PlaceAuthorityEntry & { matchScore: number }> {
   const clean = phrase
     .toLowerCase()
@@ -162,7 +285,10 @@ export function matchPlaceAbbreviation(
 
     if (tier === 0 && clean.length >= 4) {
       const first = words[0]!;
-      if (first.length > clean.length && (first.startsWith(clean) || (dimStem.length >= 4 && first.startsWith(dimStem)))) {
+      if (
+        first.length > clean.length &&
+        (first.startsWith(clean) || (dimStem.length >= 4 && first.startsWith(dimStem)))
+      ) {
         tier = 88;
       } else if (words.length === 1 && first.length >= 4 && isEditDistanceAtMostOne(clean, first)) {
         tier = 84;
@@ -186,7 +312,7 @@ export function matchPlaceAbbreviation(
 export function resolvePlaceFromCacheSync(
   phrase: string,
   entries: readonly PlaceAuthorityEntry[],
-  limit = 8
+  limit = 8,
 ): { ids: string[]; canonicalName: string; isCountry: boolean; spaceIds?: string[] } | null {
   if (entries.length === 0) return null;
   const clean = phrase.trim();
@@ -195,7 +321,10 @@ export function resolvePlaceFromCacheSync(
 
   const exactMatches: PlaceAuthorityEntry[] = [];
   for (const e of entries) {
-    const base = e.name.replace(/,.*$/, '').replace(/\s*\([^)]+\)\s*$/, '').trim();
+    const base = e.name
+      .replace(/,.*$/, '')
+      .replace(/\s*\([^)]+\)\s*$/, '')
+      .trim();
     const normBase = normalizePhrase(base);
     if (normBase === normTarget || normBase === `${normTarget} city`) {
       exactMatches.push(e);
@@ -208,7 +337,10 @@ export function resolvePlaceFromCacheSync(
       return sb - sa;
     });
     const best = exactMatches[0]!;
-    const canonicalName = best.name.replace(/,.*$/, '').replace(/\s*\([^)]+\)\s*$/, '').trim();
+    const canonicalName = best.name
+      .replace(/,.*$/, '')
+      .replace(/\s*\([^)]+\)\s*$/, '')
+      .trim();
     const isCountry = exactMatches.some(m => m.isCountry);
     const spaceIds = [...new Set(exactMatches.map(m => m.spaceId).filter((s): s is string => Boolean(s)))];
     return {
@@ -222,10 +354,19 @@ export function resolvePlaceFromCacheSync(
   if (!/\s/.test(clean) && clean.length >= 2 && clean.length <= 8) {
     const abbr = matchPlaceAbbreviation(clean, entries, 6);
     if (abbr.length > 0 && abbr[0]!.matchScore >= 130) {
-      const canonicalName = abbr[0]!.name.replace(/,.*$/, '').replace(/\s*\([^)]+\)\s*$/, '').trim();
+      const canonicalName = abbr[0]!.name
+        .replace(/,.*$/, '')
+        .replace(/\s*\([^)]+\)\s*$/, '')
+        .trim();
       const normCanon = normalizePhrase(canonicalName);
       const sameCanon = entries.filter(
-        e => normalizePhrase(e.name.replace(/,.*$/, '').replace(/\s*\([^)]+\)\s*$/, '').trim()) === normCanon
+        e =>
+          normalizePhrase(
+            e.name
+              .replace(/,.*$/, '')
+              .replace(/\s*\([^)]+\)\s*$/, '')
+              .trim(),
+          ) === normCanon,
       );
       const allIds = [
         ...new Set([
@@ -250,7 +391,10 @@ export function resolvePlaceFromCacheSync(
     if (expandedAbbr) {
       const normExp = normalizePhrase(expandedAbbr);
       const matched = entries.filter(e => {
-        const base = e.name.replace(/,.*$/, '').replace(/\s*\([^)]+\)\s*$/, '').trim();
+        const base = e.name
+          .replace(/,.*$/, '')
+          .replace(/\s*\([^)]+\)\s*$/, '')
+          .trim();
         return normalizePhrase(base) === normExp || normalizePhrase(e.name) === normExp;
       });
       if (matched.length > 0) {
@@ -298,7 +442,7 @@ export function refineIntentWithLiveDictionaries(opts: {
 
   const lookupPlaceSync = (
     span: string,
-    atStart: boolean
+    atStart: boolean,
   ): { ids: string[]; canonicalName: string; isCountry: boolean; spaceIds?: string[] } | null => {
     if (!isPlaceCandidateTokenAllowed(span, atStart)) return null;
     if (placeEntries.length > 0) {
@@ -340,7 +484,8 @@ export function refineIntentWithLiveDictionaries(opts: {
   let matchedTypes = [...intent.matchedTypes];
   let locationPhrase = intent.locationPhrase;
   let qualifierTokens = [...intent.qualifierTokens];
-  let preResolvedLocation: { ids: string[]; canonicalName: string; isCountry: boolean; spaceIds?: string[] } | null = null;
+  let preResolvedLocation: { ids: string[]; canonicalName: string; isCountry: boolean; spaceIds?: string[] } | null =
+    null;
   let changed = false;
 
   const hasGeoVenueType = matchedTypes.some(t => GEO_VENUE_TYPE_NAMES.has(t.name.toLowerCase()));
@@ -368,18 +513,37 @@ export function refineIntentWithLiveDictionaries(opts: {
       locationPhrase = matchedSpan.hit.canonicalName;
       preResolvedLocation = matchedSpan.hit;
       qualifierTokens = qualifierTokens.filter(
-        (_, idx) => idx < matchedSpan!.start || idx >= matchedSpan!.start + matchedSpan!.len
+        (_, idx) => idx < matchedSpan!.start || idx >= matchedSpan!.start + matchedSpan!.len,
       );
       changed = true;
     }
   }
 
   const DISALLOWED_FOOD_LOC_PREFIXES = new Set([
-    'st', 'saint', 'san', 'santa', 'mount', 'mt', 'fort', 'ft', 'port', 'new', 'capital', 'prince', 'king', 'queen',
+    'st',
+    'saint',
+    'san',
+    'santa',
+    'mount',
+    'mt',
+    'fort',
+    'ft',
+    'port',
+    'new',
+    'capital',
+    'prince',
+    'king',
+    'queen',
   ]);
   const hasCommaOrOfGuard = /,/.test(intent.rawQuery) || /\bof\b/i.test(intent.rawQuery);
 
-  if (!hasCommaOrOfGuard && matchedTypes.length === 0 && locationPhrase && qualifierTokens.length > 0 && matchesFood(qualifierTokens)) {
+  if (
+    !hasCommaOrOfGuard &&
+    matchedTypes.length === 0 &&
+    locationPhrase &&
+    qualifierTokens.length > 0 &&
+    matchesFood(qualifierTokens)
+  ) {
     const restType = ontology.typesByPhrase.get('restaurant')?.[0];
     if (restType) {
       matchedTypes = [restType];
@@ -387,7 +551,13 @@ export function refineIntentWithLiveDictionaries(opts: {
     }
   }
 
-  if (!hasCommaOrOfGuard && matchedTypes.length === 0 && !locationPhrase && qualifierTokens.length >= 2 && qualifierTokens.length <= 4) {
+  if (
+    !hasCommaOrOfGuard &&
+    matchedTypes.length === 0 &&
+    !locationPhrase &&
+    qualifierTokens.length >= 2 &&
+    qualifierTokens.length <= 4
+  ) {
     const restType = ontology.typesByPhrase.get('restaurant')?.[0];
     if (restType) {
       for (let locLen = Math.min(2, qualifierTokens.length - 1); locLen >= 1; locLen--) {
@@ -413,7 +583,8 @@ export function refineIntentWithLiveDictionaries(opts: {
   }
 
   const qualifierPhrase = qualifierTokens.join(' ');
-  const decadeCore = intent.yearRange && intent.yearRange.max - intent.yearRange.min === 9 ? `${intent.yearRange.min}s` : '';
+  const decadeCore =
+    intent.yearRange && intent.yearRange.max - intent.yearRange.min === 9 ? `${intent.yearRange.min}s` : '';
   const coreSearchQuery =
     [qualifierPhrase, intent.similaritySeed ?? '', decadeCore, locationPhrase ?? '', intent.creatorPhrase ?? '']
       .filter(Boolean)

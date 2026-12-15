@@ -2,13 +2,7 @@
  * Shared TypeScript types for the unified Geo Relay HTTP/MCP API.
  */
 
-export type GeoJsonValue =
-  | null
-  | boolean
-  | number
-  | string
-  | GeoJsonValue[]
-  | { [key: string]: GeoJsonValue };
+export type GeoJsonValue = null | boolean | number | string | GeoJsonValue[] | { [key: string]: GeoJsonValue };
 
 export type GeoFetchLike = typeof fetch;
 
@@ -56,7 +50,7 @@ export interface GeoRateLimitInfo {
 
 export type GeoPaymentHandler = (
   challenge: GeoX402Challenge,
-  context: { readonly url: string; readonly path: string; readonly method: string }
+  context: { readonly url: string; readonly path: string; readonly method: string },
 ) => string | null | undefined | Promise<string | null | undefined>;
 
 export interface GeoX402TopUpResult {
@@ -511,6 +505,21 @@ export interface GeoSearchInput {
   readonly fusion?: GeoSearchFusion;
 }
 
+export interface GeoSubscribeOptions extends GeoRequestOptions {
+  readonly spaceId?: string;
+  readonly spaceIds?: readonly string[];
+  /** Query language: `'gql'` (default, ISO GQL) or `'geoql'` (low-level GeoQL). */
+  readonly lang?: GeoQueryLanguage;
+  readonly params?: Readonly<Record<string, GeoGqlParamScalar>>;
+  readonly limit?: number;
+  readonly pollIntervalMs?: number;
+  readonly maxEvents?: number;
+  /** Resume cursor sent as `Last-Event-ID` header on reconnect. */
+  readonly lastEventId?: string | number;
+  /** Previously observed ETag; Relay emits compact `synced` instead of resending snapshot. */
+  readonly lastEtag?: string;
+}
+
 export interface GeoSubscribeInput {
   readonly spaceId?: string;
   readonly spaceIds?: readonly string[];
@@ -570,15 +579,7 @@ export interface GeoSearchResponse {
   readonly hint?: string;
 }
 
-export type GeoEditValueType =
-  | 'text'
-  | 'number'
-  | 'boolean'
-  | 'date'
-  | 'time'
-  | 'datetime'
-  | 'point'
-  | 'url';
+export type GeoEditValueType = 'text' | 'number' | 'boolean' | 'date' | 'time' | 'datetime' | 'point' | 'url';
 
 export interface GeoEditQualifierSpec {
   readonly property: string;

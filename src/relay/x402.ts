@@ -136,9 +136,7 @@ export interface CreateX402PaymentHandlerOptions {
 function pickAccept(challenge: GeoX402Challenge, preferredNetwork: string): GeoX402AcceptOption | null {
   if (!challenge.accepts?.length) return null;
   return (
-    challenge.accepts.find(a => a.scheme === 'exact' && a.network === preferredNetwork) ??
-    challenge.accepts[0] ??
-    null
+    challenge.accepts.find(a => a.scheme === 'exact' && a.network === preferredNetwork) ?? challenge.accepts[0] ?? null
   );
 }
 

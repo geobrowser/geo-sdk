@@ -4,13 +4,7 @@
  */
 
 import { isValidHexId, normalizeHexId, SYS } from './identity.js';
-import type {
-  GeoEntityBacklink,
-  GeoEntityCard,
-  GeoEntityStatement,
-  GeoGeoqlPage,
-  GeoJsonValue,
-} from './types.js';
+import type { GeoEntityBacklink, GeoEntityCard, GeoEntityStatement, GeoGeoqlPage, GeoJsonValue } from './types.js';
 
 export interface BuildEntityCardGeoqlOptions {
   readonly perProperty?: number;
@@ -22,10 +16,7 @@ export interface BuildEntityCardGeoqlOptions {
  * Builds a canonical GeoQL `entity` card document (DR-186) that hydrates an entity's statements,
  * resolved property & target names, and incoming backlinks across 1..32 spaces in one round trip.
  */
-export function buildEntityCardGeoql(
-  entityId: string,
-  options: BuildEntityCardGeoqlOptions = {}
-): string {
+export function buildEntityCardGeoql(entityId: string, options: BuildEntityCardGeoqlOptions = {}): string {
   const entityHex = normalizeHexId(entityId, 'entityId');
   const perProperty = Math.max(1, Math.min(100, Math.floor(options.perProperty ?? 10)));
   const backlinks = Math.max(0, Math.min(200, Math.floor(options.backlinks ?? 50)));
@@ -66,7 +57,7 @@ function inferValueType(value: GeoJsonValue, targetName: string | null): string 
  */
 export function decodeEntityCardGeoqlPages(
   pages: readonly GeoGeoqlPage[],
-  meta: { readonly spaceId: string; readonly entityId: string }
+  meta: { readonly spaceId: string; readonly entityId: string },
 ): GeoEntityCard {
   const spaceId = normalizeHexId(meta.spaceId, 'spaceId');
   const entityId = normalizeHexId(meta.entityId, 'entityId');

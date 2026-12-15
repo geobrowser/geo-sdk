@@ -7,7 +7,13 @@
 
 import { isValidHexId, normalizeHexId, ONTOLOGY_SPACE_ID, SYS } from '../relay/identity.js';
 import type { GeoOntologySchema } from '../relay/types.js';
-import { HEAD_NOUN_SYNONYMS, NON_PLACE_MODIFIER_WORDS, normalizePhrase, splitCamelCase, stemEnglishWord } from './lexicon.js';
+import {
+  HEAD_NOUN_SYNONYMS,
+  NON_PLACE_MODIFIER_WORDS,
+  normalizePhrase,
+  splitCamelCase,
+  stemEnglishWord,
+} from './lexicon.js';
 import { SingleflightGroup } from './state-machines.js';
 
 export type CreatorVerb = 'directed' | 'written' | 'composed' | 'painted' | 'designed' | 'created';
@@ -89,8 +95,23 @@ export interface OntologySeed {
 }
 
 const DEFAULT_PRIORITY_APPS = [
-  'travel', 'places', 'dining', 'cooking', 'people', 'music', 'film', 'books',
-  'art', 'fashion', 'ai', 'science', 'architecture', 'sports', 'history', 'video-games', 'companies',
+  'travel',
+  'places',
+  'dining',
+  'cooking',
+  'people',
+  'music',
+  'film',
+  'books',
+  'art',
+  'fashion',
+  'ai',
+  'science',
+  'architecture',
+  'sports',
+  'history',
+  'video-games',
+  'companies',
 ] as const;
 
 function safeNormHex(raw: string | null | undefined): string | null {
@@ -168,7 +189,7 @@ export function buildDynamicOntologyIndex(seed: OntologySeed): DynamicOntologyIn
     for (const ref of app.typeRefs) {
       const entry = ref.name
         ? ensureType(ref.typeId, ref.name, ref.label)
-        : typeMeta.get(safeNormHex(ref.typeId) ?? '') ?? null;
+        : (typeMeta.get(safeNormHex(ref.typeId) ?? '') ?? null);
       if (!entry) continue;
       let bonus = 0;
       if (!entry.appScores.has(app.id)) {
@@ -508,10 +529,7 @@ export function buildLiveOntologyGraph(opts: {
 }
 
 /** Builds a `LiveOntologyGraph` directly from Relay's `GET /v1/knowledge/ontology` response. */
-export function buildLiveOntologyGraphFromSchema(
-  schema: GeoOntologySchema,
-  loadedAt?: number
-): LiveOntologyGraph {
+export function buildLiveOntologyGraphFromSchema(schema: GeoOntologySchema, loadedAt?: number): LiveOntologyGraph {
   const types: LiveOntologyTypeRecord[] = [];
   const subtypeEdges: LiveOntologySubtypeEdge[] = [...(schema.subtypeEdges ?? [])];
   const nonIndexed = new Set<string>(schema.nonIndexedTypeIds ?? []);
@@ -536,11 +554,7 @@ export function buildLiveOntologyGraphFromSchema(
 }
 
 /** Returns `[typeId, ...transitiveSubtypes]` capped at `max` (default 32 = GeoDB `MAX_TYPE_FILTER`). */
-export function getSubtypeClosure(
-  graph: LiveOntologyGraph | null,
-  typeId: string,
-  max = 32
-): string[] {
+export function getSubtypeClosure(graph: LiveOntologyGraph | null, typeId: string, max = 32): string[] {
   const norm = safeNormHex(typeId);
   if (!norm) return [];
   if (!graph) return [norm];
@@ -550,10 +564,7 @@ export function getSubtypeClosure(
 }
 
 /** Returns transitive supertype ancestors of `typeId` (excluding `typeId` itself). */
-export function getSupertypeAncestors(
-  graph: LiveOntologyGraph | null,
-  typeId: string
-): string[] {
+export function getSupertypeAncestors(graph: LiveOntologyGraph | null, typeId: string): string[] {
   const norm = safeNormHex(typeId);
   if (!graph || !norm) return [];
   const closure = graph.supertypeClosureById.get(norm);
@@ -565,7 +576,7 @@ export function getSupertypeAncestors(
 export function isSubtypeOrSame(
   graph: LiveOntologyGraph | null,
   candidateTypeId: string,
-  targetTypeId: string
+  targetTypeId: string,
 ): boolean {
   const cand = safeNormHex(candidateTypeId);
   const target = safeNormHex(targetTypeId);
@@ -583,7 +594,7 @@ export function isSubtypeOrSame(
 export function expandTypeIdsWithSubtypes(
   graph: LiveOntologyGraph | null,
   baseTypeIds: readonly string[],
-  max = 32
+  max = 32,
 ): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
@@ -624,7 +635,7 @@ export function expandPushdownTypeIds(
   graph: LiveOntologyGraph | null,
   preferredTypes: readonly IndexedOntologyType[],
   max = 8,
-  _ontology?: DynamicOntologyIndex
+  _ontology?: DynamicOntologyIndex,
 ): string[] {
   if (preferredTypes.length === 0) return [];
   const out = new Set<string>();
@@ -654,7 +665,7 @@ export function expandPushdownTypeIds(
 /** Resolves any of the 534+ live Ontology Types by normalized phrase (singular/plural/camelCase). */
 export function resolveLiveOntologyTypesByPhrase(
   graph: LiveOntologyGraph | null,
-  phrase: string
+  phrase: string,
 ): LiveOntologyTypeRecord[] {
   if (!graph) return [];
   const norm = normalizePhrase(phrase);
@@ -662,16 +673,11 @@ export function resolveLiveOntologyTypesByPhrase(
   const stemmed = norm.split(/\s+/).map(stemEnglishWord).join(' ');
   const ids = graph.typeIdsByPhrase.get(norm) ?? graph.typeIdsByPhrase.get(stemmed);
   if (!ids || ids.length === 0) return [];
-  return ids
-    .map(id => ({ id, name: graph.typeNameById.get(id) ?? '' }))
-    .filter(t => Boolean(t.name));
+  return ids.map(id => ({ id, name: graph.typeNameById.get(id) ?? '' })).filter(t => Boolean(t.name));
 }
 
 /** Looks up a live Ontology Property UUID by lowercase/normalized name (e.g. `"population"`, `"runtime"`). */
-export function lookupOntologyPropertyId(
-  graph: LiveOntologyGraph | null,
-  ...candidateNames: string[]
-): string | null {
+export function lookupOntologyPropertyId(graph: LiveOntologyGraph | null, ...candidateNames: string[]): string | null {
   if (!graph) return null;
   for (const raw of candidateNames) {
     const low = raw.trim().toLowerCase();
@@ -694,10 +700,7 @@ export function reconcileTypesWithLiveOntology(opts: {
   const { preferredTypes, qualifierTokens, ontology, liveGraph } = opts;
   if (!liveGraph) return [...preferredTypes];
 
-  const buildLiveIndexedType = (
-    first: LiveOntologyTypeRecord,
-    base?: IndexedOntologyType
-  ): IndexedOntologyType => {
+  const buildLiveIndexedType = (first: LiveOntologyTypeRecord, base?: IndexedOntologyType): IndexedOntologyType => {
     const subs = expandTypeIdsWithSubtypes(liveGraph, [first.id], 16);
     const inheritedSpaces = [
       ...new Set([
@@ -842,8 +845,7 @@ export async function warmLiveOntologyGraph(opts?: {
       if (res.ok) {
         const schema = (await res.json()) as GeoOntologySchema;
         const hasSubtypeDag =
-          (schema.subtypeEdges?.length ?? 0) > 0 ||
-          Boolean(schema.types?.some(t => (t.subtypeOf?.length ?? 0) > 0));
+          (schema.subtypeEdges?.length ?? 0) > 0 || Boolean(schema.types?.some(t => (t.subtypeOf?.length ?? 0) > 0));
         if (hasSubtypeDag && (schema.types?.length ?? 0) > 0) {
           const graph = buildLiveOntologyGraphFromSchema(schema);
           cachedOntologyGraph = graph;

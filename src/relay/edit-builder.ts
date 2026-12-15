@@ -69,7 +69,7 @@ export class GeoEntityBuilder {
     property: string,
     value: string | number | boolean,
     valueType: GeoEditValueType,
-    qualifiers?: readonly GeoEditQualifierSpec[]
+    qualifiers?: readonly GeoEditQualifierSpec[],
   ): this {
     this.#spec.statements.push({
       property: normalizePropertyRef(property),
@@ -80,11 +80,7 @@ export class GeoEntityBuilder {
     return this;
   }
 
-  setReference(
-    property: string,
-    target: string,
-    qualifiers?: readonly GeoEditQualifierSpec[]
-  ): this {
+  setReference(property: string, target: string, qualifiers?: readonly GeoEditQualifierSpec[]): this {
     this.#spec.statements.push({
       property: normalizePropertyRef(property),
       target: normalizeTargetRef(target),

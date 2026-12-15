@@ -106,19 +106,16 @@ export async function queryRelaySemanticSearch(opts: {
   if (readServerEnv('GEO_LIVE_TEST') === '0' && opts.relayToken === undefined) return [];
 
   const query = opts.query.trim();
-  const spaces = [
-    ...new Set(
-      opts.spaceIds
-        .filter(isValidHexId)
-        .map(s => normalizeHexId(s))
-    ),
-  ].slice(0, MAX_VECTOR_SPACES_PER_CALL * MAX_VECTOR_CHUNKS);
+  const spaces = [...new Set(opts.spaceIds.filter(isValidHexId).map(s => normalizeHexId(s)))].slice(
+    0,
+    MAX_VECTOR_SPACES_PER_CALL * MAX_VECTOR_CHUNKS,
+  );
   if (!query || spaces.length === 0) return [];
 
-  const relayOrigin = (opts.relayOrigin ?? (readServerEnv('GEO_RELAY_ORIGIN') || 'https://relay.geobrowser.io')).replace(
-    /\/+$/,
-    ''
-  );
+  const relayOrigin = (
+    opts.relayOrigin ??
+    (readServerEnv('GEO_RELAY_ORIGIN') || 'https://relay.geobrowser.io')
+  ).replace(/\/+$/, '');
   const relayToken = (opts.relayToken ?? readServerEnv('GEO_RELAY_TOKEN')).trim();
   const f = opts.fetchImpl ?? fetch;
   const headers: Record<string, string> = {
@@ -149,11 +146,7 @@ export async function queryRelaySemanticSearch(opts: {
           ? { prefix: true, fuzzy: false, tiePrior: true }
           : {}),
     };
-    const cleanTypeIds = [...new Set(
-      (opts.typeIds ?? [])
-        .filter(isValidHexId)
-        .map(t => normalizeHexId(t)),
-    )]
+    const cleanTypeIds = [...new Set((opts.typeIds ?? []).filter(isValidHexId).map(t => normalizeHexId(t)))]
       .slice(0, 32)
       .sort();
     if (cleanTypeIds.length > 1) {
@@ -230,7 +223,8 @@ export async function queryRelaySemanticSearch(opts: {
         }
         const rawScore = typeof h.score === 'number' && Number.isFinite(h.score) ? h.score : 0;
         const vecRaw = typeof h.vectorScore === 'number' && Number.isFinite(h.vectorScore) ? h.vectorScore : undefined;
-        const lexRaw = typeof h.lexicalScore === 'number' && Number.isFinite(h.lexicalScore) ? h.lexicalScore : undefined;
+        const lexRaw =
+          typeof h.lexicalScore === 'number' && Number.isFinite(h.lexicalScore) ? h.lexicalScore : undefined;
 
         // Guard against legacy Relay builds where `matchedLegs` held the 1-based rank ordinal (`1..K`).
         // Under RRF (`k0 = 60`), any single-leg hit has `score <= 1 / 61` (`~0.016393`).

@@ -74,7 +74,7 @@ const VALID_OPS = new Set<GeoGqlFilterOp>([
 /** Parses a GeoGenesis / Tables `where` JSON string or structured rule list into `GeoGqlWhereRule[]`. */
 export function parseWhereRules(
   raw?: string | readonly GeoGqlWhereRule[],
-  propertyValueTypes?: Readonly<Record<string, string | null | undefined>>
+  propertyValueTypes?: Readonly<Record<string, string | null | undefined>>,
 ): GeoGqlWhereRule[] {
   if (!raw) return [];
   if (Array.isArray(raw)) {
@@ -304,8 +304,7 @@ export function buildRowsGql(input: BuildRowsGqlInput): BuiltRowsGql {
 
     if (rule.op === 'in' && Array.isArray(rule.value)) {
       const list = rule.value.filter(
-        (v): v is GeoGqlParamScalar =>
-          typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean'
+        (v): v is GeoGqlParamScalar => typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean',
       );
       if (list.length === 0) continue;
       if (rule.isReference) {
@@ -380,10 +379,7 @@ export function buildRowsGql(input: BuildRowsGqlInput): BuiltRowsGql {
 /**
  * Compiles a single-RTT parameterized ISO GQL lookup for one entity across 1..32 spaces.
  */
-export function buildEntityGql(input: {
-  readonly entityId: string;
-  readonly properties?: readonly string[];
-}): {
+export function buildEntityGql(input: { readonly entityId: string; readonly properties?: readonly string[] }): {
   readonly query: string;
   readonly params: Record<string, GeoGqlParamScalar>;
   readonly propertyColumns: ReadonlyArray<{ readonly alias: string; readonly propertyId: string }>;

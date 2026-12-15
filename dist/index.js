@@ -5,13 +5,19 @@
  *     branches, edits, files, billing, webhooks, MCP, and x402 payments.
  */
 import { createGeoClient as createOnchainGeoClientImpl, } from './src/client.js';
-import { createGeoClient as createRelayGeoClientImpl, } from './src/relay/client.js';
-// ── Unified `createGeoClient` (dispatches cleanly by `{ network }` vs Relay options) ──
+import { createGeoClient as createRelayGeoClientImpl } from './src/relay/client.js';
+// ── Unified `createGeoClient` (on-chain `{ network }`, off-chain `{ relayUrl? }`, or BOTH `{ network, relayUrl }`) ──
 export { createGeoClient as createOnchainGeoClient } from './src/client.js';
 export { createGeoClient as createRelayGeoClient } from './src/relay/client.js';
 export function createGeoClient(paramsOrConfig) {
     if (paramsOrConfig && 'network' in paramsOrConfig && paramsOrConfig.network !== undefined) {
-        return createOnchainGeoClientImpl(paramsOrConfig);
+        const onchain = createOnchainGeoClientImpl(paramsOrConfig);
+        if ('relayUrl' in paramsOrConfig && typeof paramsOrConfig.relayUrl === 'string') {
+            const relay = createRelayGeoClientImpl(paramsOrConfig);
+            const { entities: _onchainEntities, ...onchainRest } = onchain;
+            return { ...onchainRest, ...relay, onchain };
+        }
+        return onchain;
     }
     return createRelayGeoClientImpl(paramsOrConfig);
 }
@@ -36,15 +42,15 @@ export * as Ops from './src/ops/index.js';
 export * as personalSpace from './src/personal-space/index.js';
 export { Position } from './src/position.js';
 export * as Rank from './src/ranks/index.js';
-export { GraphUrl } from './src/scheme.js';
-export { ContentIds, NetworkIds, SystemIds } from './src/system-ids.js';
-export * from './src/types.js';
-export { createGeoWalletClient, } from './src/wallet.js';
 // ── Off-chain / Relay Geo SDK exports ──
-export { GeoPaymentRequiredError, GeoQueryRefusalError, GeoRelayError, isGeoQueryRefusal, verifyGeoWebhookSignature, } from './src/relay/client.js';
+export { GeoNotModifiedError, GeoPaymentRequiredError, GeoQueryRefusalError, GeoRelayError, isGeoNotModified, isGeoQueryRefusal, verifyGeoWebhookSignature, } from './src/relay/client.js';
 export { createEdit, GeoEditBuilder, GeoEntityBuilder } from './src/relay/edit-builder.js';
 export { buildEntityCardGeoql, decodeEntityCardGeoqlPages, } from './src/relay/geoql-builder.js';
 export { buildEntityGql, buildRowsGql, parseOrderSpec, parseWhereRules, } from './src/relay/gql-builder.js';
 export { blake2b, canonicalExternalId, DEFAULT_RELAY_URL, entityId, formatUuid, GEO, geoRef, isValidHexId, normalizeHexId, ONTOLOGY_SPACE_ID, randomUuidHex, SYS, } from './src/relay/identity.js';
 export { BASE_MAINNET_CAIP2, BASE_MAINNET_CHAIN_ID, BASE_MAINNET_USDC, buildEip3009TypedData, createX402PaymentHandler, encodeX402PaymentSignature, parseEvmChainId, randomBytes32Hex, } from './src/relay/x402.js';
+export { GraphUrl } from './src/scheme.js';
+export { ContentIds, NetworkIds, SystemIds } from './src/system-ids.js';
+export * from './src/types.js';
+export { createGeoWalletClient, } from './src/wallet.js';
 //# sourceMappingURL=index.js.map

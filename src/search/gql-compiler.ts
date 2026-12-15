@@ -83,7 +83,7 @@ function buildLocationPredicate(
   varName: string,
   nameProp: string,
   canonicalLoc: string,
-  bind: (val: unknown) => string
+  bind: (val: unknown) => string,
 ): string {
   const variants = expandLocationAdminVariants(canonicalLoc);
   if (variants.length > 1 && variants.every(canUseExactPvSeek)) {
@@ -100,12 +100,11 @@ function buildCreatorPredicate(
   varName: string,
   nameProp: string,
   rawCreator: string,
-  bind: (val: unknown) => string
+  bind: (val: unknown) => string,
 ): string {
   const cleaned = rawCreator.trim().replace(/\s+/g, ' ');
   const tokens = cleaned.split(/\s+/).filter(Boolean);
-  const isParticleSurnameOnly =
-    tokens.length === 2 && SURNAME_PARTICLES.has(tokens[0]!.toLowerCase());
+  const isParticleSurnameOnly = tokens.length === 2 && SURNAME_PARTICLES.has(tokens[0]!.toLowerCase());
   if (tokens.length >= 2 && !isParticleSurnameOnly) {
     const titleCreator = titleCaseName(cleaned);
     if (canUseExactPvSeek(titleCreator)) {
@@ -232,7 +231,7 @@ export function compileSearchIntentToGql(opts: {
           preds.push(buildCreatorPredicate('c', nameProp, creatorPhrase, bind));
           preds.push(buildLocationPredicate('p', nameProp, canonicalLoc, bind));
         },
-      })
+      }),
     );
   }
 
@@ -260,7 +259,7 @@ export function compileSearchIntentToGql(opts: {
         addEdgePredicates: (bind, preds) => {
           preds.push(buildCreatorPredicate('c', nameProp, creatorPhrase, bind));
         },
-      })
+      }),
     );
   }
 
@@ -279,7 +278,7 @@ export function compileSearchIntentToGql(opts: {
           addEdgePredicates: (bind, preds) => {
             preds.push(buildLocationPredicate('p', nameProp, locCanonical, bind));
           },
-        })
+        }),
       );
   }
 
@@ -316,7 +315,10 @@ export function compileSearchIntentToGql(opts: {
       else if (locProp && locProp !== leg1) edges.push(locProp);
 
       if (opts.useMultiPropEdge && edges.length >= 2) {
-        const edgeUnion = edges.slice(0, 2).map(e => `\`${e}\``).join('|');
+        const edgeUnion = edges
+          .slice(0, 2)
+          .map(e => `\`${e}\``)
+          .join('|');
         return [
           buildPlan({
             kind: 'location_join',
@@ -338,7 +340,7 @@ export function compileSearchIntentToGql(opts: {
           addEdgePredicates: (bind, preds) => {
             preds.push(buildLocationPredicate('p', nameProp, canonicalLoc, bind));
           },
-        })
+        }),
       );
     }
 
@@ -365,7 +367,7 @@ export function compileSearchIntentToGql(opts: {
           addEdgePredicates: (bind, preds) => {
             preds.push(buildLocationPredicate('p', nameProp, foldedLoc, bind));
           },
-        })
+        }),
       );
     } else if (locProp && (opts.includeTwoHop ?? true)) {
       legs.push(
@@ -377,7 +379,7 @@ export function compileSearchIntentToGql(opts: {
           addEdgePredicates: (bind, preds) => {
             preds.push(buildLocationPredicate('p', nameProp, canonicalLoc, bind));
           },
-        })
+        }),
       );
     }
     return legs;
@@ -432,16 +434,30 @@ export function compileFactoidToGql(opts: {
   const nameProp = SYS.Name;
   const rawEdges: Array<string | null | undefined> = (() => {
     switch (opts.factoid.relation) {
-      case 'director': return [P.director, P.creator];
-      case 'author': return [P.author, P.authors, P.creator];
-      case 'founder': return [P.creator, P.developer, P.author];
-      case 'producer': return [P.creator, P.performer];
-      case 'composer': return [P.performer, P.creator];
-      case 'location': return [P.locatedIn, P.location, P.country, P.headquarters];
-      default: return [P.creator, P.director, P.author];
+      case 'director':
+        return [P.director, P.creator];
+      case 'author':
+        return [P.author, P.authors, P.creator];
+      case 'founder':
+        return [P.creator, P.developer, P.author];
+      case 'producer':
+        return [P.creator, P.performer];
+      case 'composer':
+        return [P.performer, P.creator];
+      case 'location':
+        return [P.locatedIn, P.location, P.country, P.headquarters];
+      default:
+        return [P.creator, P.director, P.author];
     }
   })();
-  const edges = [...new Set(rawEdges.filter((x): x is string => Boolean(x)).map(escapeIdent).filter(Boolean))].slice(0, 2);
+  const edges = [
+    ...new Set(
+      rawEdges
+        .filter((x): x is string => Boolean(x))
+        .map(escapeIdent)
+        .filter(Boolean),
+    ),
+  ].slice(0, 2);
   if (edges.length === 0) return [];
 
   const props = [SYS.Name, SYS.Description, GEO.Image, SECONDARY_COVER_ID, P.wikipediaViews]
@@ -616,7 +632,7 @@ function gqlValueToRawCell(val: unknown): SearchWireRawCell {
 export function decodeRelayGqlRows(
   rawRows: ReadonlyArray<Record<string, unknown> | unknown[]>,
   projectedProps: readonly string[],
-  defaultSpaceId: string
+  defaultSpaceId: string,
 ): DecodedGqlSearchRow[] {
   const out: DecodedGqlSearchRow[] = [];
   for (const rawRow of rawRows) {
@@ -725,10 +741,10 @@ export async function executeRelaySearchGql(opts: {
   const spaces = [...new Set(opts.spaceIds.map(escapeIdent).filter(Boolean))].slice(0, 16);
   if (spaces.length === 0) return null;
 
-  const relayOrigin = (opts.relayOrigin ?? (readServerEnv('GEO_RELAY_ORIGIN') || 'https://relay.geobrowser.io')).replace(
-    /\/+$/,
-    ''
-  );
+  const relayOrigin = (
+    opts.relayOrigin ??
+    (readServerEnv('GEO_RELAY_ORIGIN') || 'https://relay.geobrowser.io')
+  ).replace(/\/+$/, '');
   const f = opts.fetchImpl ?? fetch;
   const timeoutSignal = AbortSignal.timeout(opts.timeoutMs ?? 1_500);
   const requestSignal = opts.signal ? AbortSignal.any([opts.signal, timeoutSignal]) : timeoutSignal;
@@ -789,10 +805,10 @@ export async function fetchOntologyNonIndexedTypeIds(opts?: {
   if (!isRelayGqlEnabled(opts?.relayToken, breaker)) return [];
   const relayToken = (opts?.relayToken ?? readServerEnv('GEO_RELAY_TOKEN')).trim();
   if (!relayToken) return [];
-  const relayOrigin = (opts?.relayOrigin ?? (readServerEnv('GEO_RELAY_ORIGIN') || 'https://relay.geobrowser.io')).replace(
-    /\/+$/,
-    ''
-  );
+  const relayOrigin = (
+    opts?.relayOrigin ??
+    (readServerEnv('GEO_RELAY_ORIGIN') || 'https://relay.geobrowser.io')
+  ).replace(/\/+$/, '');
   const f = opts?.fetchImpl ?? fetch;
   try {
     const res = await f(`${relayOrigin}/v1/knowledge/query`, {
