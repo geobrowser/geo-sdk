@@ -150,7 +150,7 @@ describe('createGeoClient Relay transport & endpoints', () => {
 
     const geoql = await client.query('.{ .version = 1, .select = .{ .types = .{ .field = "types" } } }', {
       spaceId: SPACE_ID,
-      language: 'geoql',
+      lang: 'geoql',
     });
     expect('pages' in geoql && geoql.pages[0]?.rowCount).toBe(1);
 

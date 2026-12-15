@@ -23,7 +23,7 @@ const geo = createGeoClient({
 // Hybrid BM25 + Voyage-4 semantic search
 const hits = await geo.search({ query: 'restaurants in Tokyo', mode: 'hybrid', limit: 10 });
 
-// Parameterized ISO GQL (or pass `language: 'geoql'` for low-level GeoQL)
+// Parameterized ISO GQL (or pass `lang: 'geoql'` for low-level GeoQL)
 const schema = await geo.ontology();
 const res = await geo.query('MATCH (n:Restaurant) RETURN n.Name AS name LIMIT 10', { spaceId });
 const rows = await geo.rows(spaceId, { typeId, properties: [namePropId] });

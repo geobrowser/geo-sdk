@@ -285,20 +285,20 @@ export interface GeoClient {
   /** Canonical Geo Ontology schema (`GET /v1/knowledge/ontology`, including 534+ Types & `subtypeOf` DAG). */
   ontology(options?: GeoRequestOptions): Promise<GeoOntologySchema>;
   /**
-   * Executes a parameterized ISO GQL (default) or GeoQL (`language: 'geoql'`) query over 1..32 spaces.
+   * Executes a parameterized ISO GQL (default) or GeoQL (`lang: 'geoql'`) query over 1..32 spaces.
    */
   query(
     query: string,
-    options: GeoQueryOptions & { readonly language: 'geoql' }
+    options: GeoQueryOptions & { readonly lang: 'geoql' }
   ): Promise<GeoGeoqlQueryResponse>;
   query(
     query: string,
-    options: GeoQueryOptions & { readonly language?: 'gql' }
+    options: GeoQueryOptions & { readonly lang?: 'gql' }
   ): Promise<GeoGqlQueryResponse>;
   /** Async generator paginating through all rows of an ISO GQL query via `nextCursor`. */
   iterate(
     query: string,
-    options: GeoQueryOptions & { readonly language?: 'gql' }
+    options: GeoQueryOptions & { readonly lang?: 'gql' }
   ): AsyncIterable<GeoGqlQuerySuccess['rows'][number]>;
   rows(
     spaceId: string,
@@ -763,7 +763,7 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
         ifNoneMatch: options.ifNoneMatch,
         next: options.next,
       };
-      if (options.language === 'geoql') {
+      if (options.lang === 'geoql') {
         return requestJson<GeoGeoqlQueryResponse>('/v1/knowledge/geoql', {
           method: 'POST',
           query: options.explain ? { dryRun: true } : undefined,
@@ -796,7 +796,7 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
     async *iterate(query, options) {
       let cursor = options.cursor;
       while (true) {
-        const res = await this.query(query, { ...options, language: 'gql', cursor });
+        const res = await this.query(query, { ...options, lang: 'gql', cursor });
         if (isGeoQueryRefusal(res)) throw new GeoQueryRefusalError(res);
         for (const row of res.rows) yield row;
         if (!res.hasMore || !res.nextCursor) break;

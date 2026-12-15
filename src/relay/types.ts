@@ -332,7 +332,7 @@ export interface GeoQueryOptions extends GeoRequestOptions {
   readonly cursor?: string;
   readonly explain?: boolean;
   /** Query language: `'gql'` (default, ISO GQL) or `'geoql'` (low-level GeoQL). */
-  readonly language?: GeoQueryLanguage;
+  readonly lang?: GeoQueryLanguage;
 }
 
 export interface GeoGqlQueryInput {
