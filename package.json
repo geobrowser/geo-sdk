@@ -1,57 +1,94 @@
 {
   "name": "@geoprotocol/geo-sdk",
   "version": "3.0.0",
-  "description": "Unified Relay-first TypeScript SDK for reading, querying (ISO GQL), branching, and contributing to public and private Geo knowledge spaces.",
+  "description": "Unified TypeScript SDK for Geo: on-chain spaces, governance & GRC-20 publishing plus off-chain Relay reads, ISO GQL, GeoQL, semantic search, branches, and x402.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/geobrowser/geo-sdk.git"
+  },
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "main": "./dist/index.js",
+  "ascMain": "./dist/index.js",
   "type": "module",
   "sideEffects": false,
-  "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
-  "exports": {
-    ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js",
-      "default": "./src/index.ts"
-    },
-    "./identity": {
-      "types": "./dist/identity.d.ts",
-      "import": "./dist/identity.js",
-      "default": "./src/identity.ts"
-    },
-    "./edit": {
-      "types": "./dist/edit-builder.d.ts",
-      "import": "./dist/edit-builder.js",
-      "default": "./src/edit-builder.ts"
-    },
-    "./gql": {
-      "types": "./dist/gql-builder.d.ts",
-      "import": "./dist/gql-builder.js",
-      "default": "./src/gql-builder.ts"
-    },
-    "./geoql": {
-      "types": "./dist/geoql-builder.d.ts",
-      "import": "./dist/geoql-builder.js",
-      "default": "./src/geoql-builder.ts"
-    },
-    "./x402": {
-      "types": "./dist/x402.d.ts",
-      "import": "./dist/x402.js",
-      "default": "./src/x402.ts"
-    },
-    "./search": {
-      "types": "./dist/search/index.d.ts",
-      "import": "./dist/search/index.js",
-      "default": "./src/search/index.ts"
-    }
-  },
   "files": [
     "dist",
-    "src",
     "README.md"
   ],
+  "exports": {
+    "./package.json": "./package.json",
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./lite": {
+      "types": "./dist/lite.d.ts",
+      "import": "./dist/lite.js"
+    },
+    "./ops": {
+      "types": "./dist/src/ops/index.d.ts",
+      "import": "./dist/src/ops/index.js"
+    },
+    "./client": {
+      "types": "./dist/src/client.d.ts",
+      "import": "./dist/src/client.js"
+    },
+    "./networks": {
+      "types": "./dist/src/networks.d.ts",
+      "import": "./dist/src/networks.js"
+    },
+    "./contracts": {
+      "types": "./dist/contracts.d.ts",
+      "import": "./dist/contracts.js"
+    },
+    "./abis": {
+      "types": "./dist/abis.d.ts",
+      "import": "./dist/abis.js"
+    },
+    "./relay": {
+      "types": "./dist/src/relay/index.d.ts",
+      "import": "./dist/src/relay/index.js"
+    },
+    "./identity": {
+      "types": "./dist/src/relay/identity.d.ts",
+      "import": "./dist/src/relay/identity.js"
+    },
+    "./edit": {
+      "types": "./dist/src/relay/edit-builder.d.ts",
+      "import": "./dist/src/relay/edit-builder.js"
+    },
+    "./gql": {
+      "types": "./dist/src/relay/gql-builder.d.ts",
+      "import": "./dist/src/relay/gql-builder.js"
+    },
+    "./geoql": {
+      "types": "./dist/src/relay/geoql-builder.d.ts",
+      "import": "./dist/src/relay/geoql-builder.js"
+    },
+    "./x402": {
+      "types": "./dist/src/relay/x402.d.ts",
+      "import": "./dist/src/relay/x402.js"
+    },
+    "./search": {
+      "types": "./dist/src/search/index.d.ts",
+      "import": "./dist/src/search/index.js"
+    }
+  },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "bun test"
+    "clean": "rm -rf dist",
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --exclude '**/*.e2e.test.ts' --exclude 'test/**' && bun test test/",
+    "test:onchain": "vitest run --exclude '**/*.e2e.test.ts' --exclude 'test/**'",
+    "test:relay": "bun test test/",
+    "test:e2e": "GEO_E2E_RUN=1 vitest --no-file-parallelism '**/*.e2e.test.ts'",
+    "lint": "biome check",
+    "lint:fix": "biome check --write --unsafe",
+    "create-private-key": "node --experimental-strip-types create-private-key.ts",
+    "deploy": "pnpm clean && pnpm build && pnpm changeset publish",
+    "bump": "pnpm changeset version"
   },
   "keywords": [
     "geo",
@@ -59,7 +96,31 @@
     "knowledge-graph",
     "relay",
     "gql",
-    "mcp"
+    "mcp",
+    "onchain",
+    "sdk"
   ],
-  "license": "MIT"
+  "dependencies": {
+    "@geoprotocol/grc-20": "^0.4.1",
+    "@zerodev/sdk": "^5.5.10",
+    "effect": "^3.17.13",
+    "fflate": "^0.8.2",
+    "fractional-indexing-jittered": "^1.0.0",
+    "image-size": "^2.0.2",
+    "uuid": "^13.0.0",
+    "viem": "^2.37.6"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.2.4",
+    "@changesets/cli": "^2.29.7",
+    "@types/uuid": "^11.0.0",
+    "typescript": "^5.9.2",
+    "vitest": "^3.2.4"
+  },
+  "packageManager": "pnpm@10.5.2",
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "@biomejs/biome"
+    ]
+  }
 }

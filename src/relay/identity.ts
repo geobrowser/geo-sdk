@@ -129,9 +129,9 @@ function blake2bCompress(
     v[i] = h[i]!;
     v[i + 8] = BLAKE2B_IV[i]!;
   }
-  v[12] ^= t & MASK64;
-  v[13] ^= (t >> 64n) & MASK64;
-  if (isLast) v[14] ^= MASK64;
+  v[12] = v[12]! ^ (t & MASK64);
+  v[13] = v[13]! ^ ((t >> 64n) & MASK64);
+  if (isLast) v[14] = v[14]! ^ MASK64;
 
   const mix = (a: number, b: number, c: number, d: number, x: bigint, y: bigint) => {
     v[a] = (v[a]! + v[b]! + x) & MASK64;

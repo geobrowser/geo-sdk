@@ -457,3 +457,29 @@ describe('GeoQL entity dossier builder/decoder & async paginators', () => {
     expect((thrown as GeoQueryRefusalError).queryCode).toBe(42);
   });
 });
+
+describe('unified @geoprotocol/geo-sdk root (on-chain + off-chain)', () => {
+  test('createGeoClient dispatches cleanly between on-chain { network } and off-chain Relay options', async () => {
+    const root = await import('../index.js');
+    const onchain = root.createGeoClient({ network: root.GeoTestnetConfig });
+    expect(onchain.network.id).toBe(root.GeoTestnetConfig.id);
+    expect(typeof onchain.personalSpaces.publishEdit).toBe('function');
+    expect(typeof onchain.daoSpaces.proposeEdit).toBe('function');
+    expect(typeof onchain.responses.upvote).toBe('function');
+
+    const relay = root.createGeoClient({ relayUrl: 'https://relay.example.test' });
+    expect(relay.relayUrl).toBe('https://relay.example.test');
+    expect(typeof relay.search).toBe('function');
+    expect(typeof relay.queryGql).toBe('function');
+    expect(typeof relay.ontology).toBe('function');
+    expect(typeof relay.branches.create).toBe('function');
+
+    // Both on-chain Ops/personalSpace/daoSpace AND off-chain createEdit/buildRowsGql/entityId coexist on root
+    expect(typeof root.Ops.entities.create).toBe('function');
+    expect(typeof root.personalSpace.createSpace).toBe('function');
+    expect(typeof root.daoSpace.createSpace).toBe('function');
+    expect(typeof root.createEdit).toBe('function');
+    expect(typeof root.buildRowsGql).toBe('function');
+    expect(typeof root.entityId).toBe('function');
+  });
+});

@@ -1,0 +1,22 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(pnpm build:*)",
+      "Bash(pnpm test:*)",
+      "Bash(pnpm lint:*)",
+      "Bash(pnpm lint:fix:*)",
+      "Bash(ls:*)",
+      "Bash(grep:*)",
+      "Bash(node:*)",
+      "Bash(find:*)",
+      "Bash(python3:*)",
+      "WebSearch",
+      "Bash(pnpm create-private-key:*)",
+      "Bash(pnpm clean:*)",
+      "Bash(curl:*)",
+      "Bash(pnpm install:*)",
+      "Bash(npx tsx:*)",
+      "Bash(pnpm vitest:*)"
+    ]
+  }
+}

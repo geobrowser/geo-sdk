@@ -1,71 +1,63 @@
-# `@geoprotocol/geo-sdk` (v2 — Relay-first)
+# `@geoprotocol/geo-sdk`
 
-Unified, zero-dependency TypeScript SDK for reading, querying (**ISO GQL** and **GeoQL**), branching, and contributing to **both public and private Geo spaces** through Geo Relay — with built-in **rate-limit telemetry** and **x402 (`402 Payment Required`)** overage handling.
+Unified TypeScript SDK for building apps, agents, and clients on **Geo** — supporting both **off-chain GeoDB / Relay workflows** and **on-chain GRC-20 space & governance workflows** in a single package.
 
-Defaults to `https://relay.geobrowser.io` and lets any app or developer configure a custom Relay server (staging, local `http://127.0.0.1:8080`, self-hosted community Relay, or a same-origin browser proxy).
+## Install
 
-## Quick start
+```bash
+npm install @geoprotocol/geo-sdk
+```
+
+## Quick Start
+
+### Off-Chain: Querying, Searching & Branching via Relay
 
 ```ts
-import {
-  buildRowsGql,
-  createEdit,
-  createGeoClient,
-  entityId,
-  geoRef,
-} from '@geoprotocol/geo-sdk';
+import { createGeoClient, createEdit, entityId } from '@geoprotocol/geo-sdk';
 
-// Connects to https://relay.geobrowser.io by default
 const geo = createGeoClient({
-  relayUrl: process.env.GEO_RELAY_URL, // optional override
-  auth: process.env.GEO_AGENT_TOKEN,   // optional for public reads, required for private workspaces/writes
-  onRateLimit: info => {
-    console.debug('Relay quota:', info.remaining, 'credits:', info.creditsRemaining);
-  },
-  // Optional x402 handler invoked automatically if the caller exceeds their free allotment
-  onPaymentRequired: async challenge => signX402Payment(challenge),
+  relayUrl: 'https://relay.geobrowser.io',
+  authToken: process.env.GEO_RELAY_TOKEN,
 });
 
-// 1. Discover public spaces with inline schemas
-const found = await geo.spaces.find('travel', { includeSchema: true });
-const spaceId = found.spaces[0]!.id;
+// Hybrid BM25 + Voyage-4 semantic search
+const hits = await geo.search({ query: 'restaurants in Tokyo', mode: 'hybrid', limit: 10 });
 
-// 2. Run native ISO GQL (best for filtered, ranked, aggregated, multi-space directory queries)
-const rows = await geo.queryGql({
-  spaceIds: [spaceId],
-  query: 'MATCH (n:`City`) WHERE n = $target RETURN n.Name AS name LIMIT 10',
-  params: { target: geoRef(entityId('wikidata', 'Q42')) },
-});
+// Parameterized ISO GQL & GeoQL
+const schema = await geo.ontology();
+const rows = await geo.rows(spaceId, { typeId, properties: [namePropId] });
+```
 
-// 3. Or run parameterized GeoQL (best for nested multi-list screen trees & entity cards in 1 RTT)
-const nested = await geo.queryGeoql({
+### On-Chain: Personal Spaces, DAO Spaces, GRC-20 Ops & Wallets
+
+```ts
+import { createGeoClient, GeoTestnetConfig, Ops, personalSpace, daoSpace } from '@geoprotocol/geo-sdk';
+
+const onchain = createGeoClient({ network: GeoTestnetConfig });
+
+const { ops } = Ops.entities.create({ name: 'Geo', description: 'Decentralized knowledge graph' });
+const { cid, editId, to, calldata } = await onchain.personalSpaces.publishEdit({
+  name: 'Add Geo',
   spaceId,
-  doc: '.{ .version = 1, .select = .{ .types = .{ .field = "types", .args = .{ .first = 64 }, .select = .{ .name = true } } } }',
-});
-
-// 4. Fork a branch, apply a declarative geo-graph-edit/v1 edit, save, and open a Change Request
-const branch = await geo.branches.create(spaceId, { name: 'add-observatory' });
-const edit = createEdit()
-  .entity('$station', e =>
-    e
-      .type(stationTypeId)
-      .name('Mauna Loa Observatory')
-      .setValue(elevationPropId, 3397, 'number')
-  )
-  .whenExpectedHead(0)
-  .build();
-
-await geo.branches.applyEdit(branch.id, edit);
-await geo.branches.save(branch.id, { expectedHead: 0, label: 'Add Mauna Loa' });
-await geo.changeRequests.open(branch.id, {
-  sourceVersionSeq: 1,
-  title: 'Add Mauna Loa Observatory',
+  ops,
+  author: spaceId,
 });
 ```
 
-## Run tests & build
+## Subpath Exports (Tree-Shakeable)
+
+- `@geoprotocol/geo-sdk` — Unified root barrel (on-chain + off-chain, overloaded `createGeoClient`, plus explicit `createOnchainGeoClient` & `createRelayGeoClient`)
+- `@geoprotocol/geo-sdk/lite` — Zero-`viem` entry point (GRC-20 `Ops`, IDs, constants + full off-chain Relay SDK)
+- `@geoprotocol/geo-sdk/relay` — Off-chain Relay client, GQL/GeoQL/Edit/x402 builders (zero blockchain deps)
+- `@geoprotocol/geo-sdk/search` — Shared semantic search engine (Ontology DAG, QueryIR, GQL compiler, DBSF/MMR scorer, Voyage reranker)
+- `@geoprotocol/geo-sdk/gql`, `./geoql`, `./edit`, `./identity`, `./x402` — Individual off-chain modules
+- `@geoprotocol/geo-sdk/ops`, `./client`, `./networks`, `./contracts`, `./abis` — Individual on-chain modules
+
+## Scripts
 
 ```bash
-bun test
-bun run build
+bun run build          # Compile TypeScript (NodeNext ESM + .d.ts)
+bun run test           # Run both on-chain (vitest) and Relay/search (bun test) suites
+bun run test:onchain   # Run on-chain unit tests (vitest)
+bun run test:relay     # Run Relay & semantic search tests (bun test)
 ```
