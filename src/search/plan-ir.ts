@@ -540,18 +540,16 @@ const FACTOID_PATTERNS: ReadonlyArray<{
   readonly answerTypeHint: FactoidIrSpec['answerTypeHint'];
   readonly subjectTypeHint?: string;
 }> = [
-  { re: /^who\s+(?:directed|was\s+the\s+director\s+of)\s+(.+?)\??$/i, relation: 'director', answerTypeHint: 'Person', subjectTypeHint: 'film' },
+  { re: /^who\s+(?:directed|was\s+the\s+director\s+of)\s+(.+?)\??$/i, relation: 'director', answerTypeHint: 'Person' },
   {
     re: /^who\s+(?:wrote|authored|was\s+the\s+author\s+of)\s+(.+?)\??$/i,
     relation: 'author',
     answerTypeHint: 'Person',
-    subjectTypeHint: 'book',
   },
   {
     re: /^who\s+(?:founded|co-?founded|was\s+the\s+founder\s+of|started)\s+(.+?)\??$/i,
     relation: 'founder',
     answerTypeHint: 'Person',
-    subjectTypeHint: 'company',
   },
   {
     re: /^who\s+(?:painted|sculpted|was\s+the\s+(?:painter|sculptor|artist)\s+of)\s+(.+?)\??$/i,
