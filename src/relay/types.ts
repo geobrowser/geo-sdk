@@ -592,7 +592,9 @@ export interface GeoSubscribeEvent<T = unknown> {
 export interface GeoSearchHit {
   readonly id: string;
   readonly spaceId: string | null;
+  readonly spaceIds?: readonly string[];
   readonly spaceName?: string;
+  readonly spaceNames?: readonly string[];
   readonly score: number;
   readonly ordinal?: number | null;
   /** Retrieval leg bitmask: `1 = lexical`, `2 = vector`, `3 = both lexical & vector`. */

@@ -30,7 +30,9 @@ export * from './state-machines.js';
 export interface RelaySemanticHit {
   readonly id: string;
   readonly space: string;
+  readonly spaceIds?: readonly string[];
   readonly spaceName?: string;
+  readonly spaceNames?: readonly string[];
   readonly name: string;
   readonly description?: string;
   readonly imageUrl?: string;
@@ -48,7 +50,9 @@ export interface RelaySemanticHit {
 interface RelaySearchWireHit {
   id?: string;
   spaceId?: string | null;
+  spaceIds?: string[];
   spaceName?: string | null;
+  spaceNames?: string[];
   score?: number;
   ordinal?: number | null;
   lexicalScore?: number;
@@ -314,10 +318,26 @@ export async function queryRelaySemanticSearch(opts: {
               ? Math.max(0, Math.min(1, 1 - rawScore))
               : Math.min(0.95, 0.52 + Math.min(0.43, rawScore * 12));
 
+        const primarySpace = space || chunkSpaces[0] || '';
+        const allSpaceIds = [
+          ...new Set(
+            [
+              ...(h.spaceIds ?? []).filter(isValidHexId).map(s => normalizeHexId(s)),
+              ...(primarySpace ? [primarySpace] : []),
+            ].filter(Boolean),
+          ),
+        ];
+        const allSpaceNames = [
+          ...new Set(
+            [...(h.spaceNames ?? []), ...(h.spaceName ? [h.spaceName] : [])].map(s => s.trim()).filter(Boolean),
+          ),
+        ];
         out.push({
           id,
-          space: space || chunkSpaces[0] || '',
-          spaceName: (h.spaceName || '').trim() || undefined,
+          space: primarySpace,
+          ...(allSpaceIds.length > 0 ? { spaceIds: allSpaceIds } : {}),
+          spaceName: (h.spaceName || '').trim() || allSpaceNames[0] || undefined,
+          ...(allSpaceNames.length > 0 ? { spaceNames: allSpaceNames } : {}),
           name,
           description: (h.description || '').trim() || undefined,
           imageUrl: (h.imageUrl || '').trim() || undefined,
@@ -362,8 +382,22 @@ export async function queryRelaySemanticSearch(opts: {
         hitRich > prevRich || (hitRich === prevRich && (hit.semanticSimilarity ?? 0) > (prev.semanticSimilarity ?? 0));
       const base = useHitPrimary ? hit : prev;
       const other = useHitPrimary ? prev : hit;
+      const mergedSpaceIds = [
+        ...new Set([
+          ...(base.spaceIds ?? (base.space ? [base.space] : [])),
+          ...(other.spaceIds ?? (other.space ? [other.space] : [])),
+        ]),
+      ];
+      const mergedSpaceNames = [
+        ...new Set([
+          ...(base.spaceNames ?? (base.spaceName ? [base.spaceName] : [])),
+          ...(other.spaceNames ?? (other.spaceName ? [other.spaceName] : [])),
+        ]),
+      ];
       merged.set(hit.id, {
         ...base,
+        ...(mergedSpaceIds.length > 0 ? { spaceIds: mergedSpaceIds } : {}),
+        ...(mergedSpaceNames.length > 0 ? { spaceNames: mergedSpaceNames } : {}),
         description:
           (base.description?.length ?? 0) >= (other.description?.length ?? 0) ? base.description : other.description,
         imageUrl: base.imageUrl || other.imageUrl,

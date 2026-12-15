@@ -1021,7 +1021,9 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
               {
                 id: '55555555555545558555555555555555',
                 spaceId,
+                spaceIds: [spaceId, '22222222222242228222222222222222'],
                 spaceName: 'Dining',
+                spaceNames: ['Dining', 'Los Angeles'],
                 name: 'Bestia',
                 imageUrl: 'https://f.geobrowser.io/abc',
                 popularity: 120000,
@@ -1035,7 +1037,9 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
     });
     expect('spaceIds' in unscopedBody).toBe(false);
     expect(unscopedHits[0]?.space).toBe(spaceId);
+    expect(unscopedHits[0]?.spaceIds).toEqual([spaceId, '22222222222242228222222222222222']);
     expect(unscopedHits[0]?.spaceName).toBe('Dining');
+    expect(unscopedHits[0]?.spaceNames).toEqual(['Dining', 'Los Angeles']);
     expect(unscopedHits[0]?.imageUrl).toBe('https://f.geobrowser.io/abc');
   });
 });
