@@ -18,7 +18,12 @@ import {
   SURNAME_PARTICLES,
   titleCaseName,
 } from './lexicon.js';
-import type { DynamicOntologyIndex, IndexedOntologyType } from './ontology.js';
+import {
+  getSubpropertyClosure,
+  type DynamicOntologyIndex,
+  type IndexedOntologyType,
+  type LiveOntologyGraph,
+} from './ontology.js';
 import type { FactoidIrSpec, ParsedNlIntent } from './plan-ir.js';
 import { CircuitBreaker, isAbortError } from './state-machines.js';
 
@@ -122,6 +127,7 @@ export function compileSearchIntentToGql(opts: {
   readonly ontology: DynamicOntologyIndex;
   readonly targetType: IndexedOntologyType;
   readonly projectedProps: readonly string[];
+  readonly liveGraph?: LiveOntologyGraph | null;
   readonly locationName?: string | null;
   readonly locationIsCountry?: boolean;
   readonly orLocations?: readonly string[];
@@ -345,10 +351,25 @@ export function compileSearchIntentToGql(opts: {
     }
 
     const singleEdge = (locProp ?? countryProp ?? originProp)!;
+    const hqProp = P.headquarters ? escapeIdent(P.headquarters) : null;
+    const isOrgOrFounded =
+      /\b(?:founded|headquartered|based|formed|incorporated)\b/i.test(intent.rawQuery) ||
+      /company|organization|startup|firm|institution|agency|studio|lab|band|group/i.test(targetType.name);
+    const locEdgeUnion = (() => {
+      if (!opts.useMultiPropEdge) return `\`${singleEdge}\``;
+      const expanded = new Set<string>(getSubpropertyClosure(opts.liveGraph ?? null, singleEdge, 4));
+      if (isOrgOrFounded) {
+        if (hqProp) expanded.add(hqProp);
+        expanded.add('7629dc152f8e4b49990e305d6a122dd9'); // location_of_formation
+        expanded.add('98412ab636de4bbb95a49fca895b4616'); // headquarters_location
+      }
+      const list = [...expanded].map(escapeIdent).filter(Boolean).slice(0, 4);
+      return list.length >= 2 ? list.map(e => `\`${e}\``).join('|') : `\`${singleEdge}\``;
+    })();
     const legs: CompiledGqlSearchPlan[] = [
       buildPlan({
         kind: 'location_join',
-        matchClause: `MATCH (n:\`${typeHex}\`)-[:\`${singleEdge}\`]->(p)`,
+        matchClause: `MATCH (n:\`${typeHex}\`)-[:${locEdgeUnion}]->(p)`,
         useDistinct: true,
         matchedEdge: true,
         addEdgePredicates: (bind, preds) => {

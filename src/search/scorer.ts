@@ -168,7 +168,7 @@ export function getFusionWeightsForPlan(
  */
 export function splitHybridWaveContribution(opts: {
   readonly waveContrib: number;
-  readonly mode: 'vector' | 'hybrid' | 'bm25';
+  readonly mode: 'vector' | 'hybrid' | 'bm25' | 'typeahead' | 'exact';
   readonly matchedLegs?: number;
   readonly hasLexicalScore?: boolean;
   readonly hasVectorScore?: boolean;
@@ -183,7 +183,7 @@ export function splitHybridWaveContribution(opts: {
   if (mode === 'vector') {
     return { denseDelta: waveContrib, lexicalDelta: 0, matchedDense: true, matchedLexical: false };
   }
-  if (mode === 'bm25') {
+  if (mode === 'bm25' || mode === 'typeahead' || mode === 'exact') {
     return { denseDelta: 0, lexicalDelta: waveContrib, matchedDense: false, matchedLexical: true };
   }
 
@@ -208,21 +208,49 @@ export function splitHybridWaveContribution(opts: {
   return { denseDelta: waveContrib, lexicalDelta: 0, matchedDense: true, matchedLexical: false };
 }
 
+function inferRigidSortalRoot(rawType: string): string {
+  const t = rawType.trim().toLowerCase();
+  if (!t) return '';
+  if (/\b(?:person|people|human|musician|actor|author|director|artist|athlete|politician|scientist|founder)\b/.test(t)) {
+    return 'person';
+  }
+  if (
+    /\b(?:country|city|place|region|continent|state|neighborhood|landmark|restaurant|hotel|bar|cafe|museum|park|building|venue)\b/.test(
+      t,
+    )
+  ) {
+    return 'place';
+  }
+  if (
+    /\b(?:company|organization|band|musical\s*group|musicalgroup|team|sportsteam|university|school|agency|firm|brand|studio)\b/.test(
+      t,
+    )
+  ) {
+    return 'organization';
+  }
+  if (/\b(?:film|movie|book|album|song|artwork|painting|game|videogame|boardgame|software|language|work|series)\b/.test(t)) {
+    return 'work';
+  }
+  return t;
+}
+
 /**
- * Type-aware Maximal Marginal Relevance (MMR) diversifier (`<0.2ms` CPU) for short, ambiguous
- * untyped lookups (`Apple`, `Chicago`, `Paris`, `Mercury`). Preserves #1 top match and balances
- * distinct entity types across top slots.
+ * OntoClean rigid-sortal Type-Aware Maximal Marginal Relevance (MMR) diversifier (`<0.2ms` CPU)
+ * for short, ambiguous untyped lookups (`Apple`, `Chicago`, `Paris`, `Mercury`, `Jordan`, `The Smiths`).
+ * Preserves `#1` top match and surfaces distinct rigid sortals (`Person`, `Place`, `Organization`, `Work`)
+ * across the top slots (`DR-214` §3.3).
  */
 export function applyTypeAwareMmr<
   T extends { readonly score: number; readonly primaryType: string; readonly title: string },
->(items: readonly T[], limit: number, lambda = 0.72): T[] {
+>(items: readonly T[], limit: number, lambda = 0.68): T[] {
   if (items.length <= 2) return items.slice(0, limit);
-  const pool = items.slice(0, Math.min(items.length, Math.max(limit * 2, 16)));
+  const pool = items.slice(0, Math.min(items.length, Math.max(limit * 3, 24)));
   const maxS = Math.max(...pool.map(x => x.score));
   const minS = Math.min(...pool.map(x => x.score));
   const span = Math.max(1e-6, maxS - minS);
   const normScore = (s: number) => (maxS > 0 ? Math.max(0, s) / maxS : (s - minS) / span);
   const tokCache = pool.map(x => new Set(tokenize(x.title)));
+  const rootCache = pool.map(x => inferRigidSortalRoot(x.primaryType));
 
   const selectedIdx: number[] = [0];
   const remaining = new Set<number>();
@@ -233,18 +261,23 @@ export function applyTypeAwareMmr<
     let bestMmr = -Infinity;
     for (const idx of remaining) {
       const cand = pool[idx]!;
+      const candRoot = rootCache[idx]!;
       const rel = normScore(cand.score);
       let maxSim = 0;
       for (const sIdx of selectedIdx) {
         const chosen = pool[sIdx]!;
-        const sameType = cand.primaryType && chosen.primaryType && cand.primaryType === chosen.primaryType ? 0.5 : 0;
+        const chosenRoot = rootCache[sIdx]!;
+        const sameExact =
+          cand.primaryType && chosen.primaryType && cand.primaryType === chosen.primaryType ? 0.65 : 0;
+        const sameRoot = candRoot && chosenRoot && candRoot === chosenRoot ? 0.58 : 0;
+        const typeSim = Math.max(sameExact, sameRoot);
         const a = tokCache[idx]!;
         const b = tokCache[sIdx]!;
         let inter = 0;
         for (const t of a) if (b.has(t)) inter++;
         const union = a.size + b.size - inter;
         const jaccard = union > 0 ? inter / union : 0;
-        const sim = sameType + 0.5 * jaccard;
+        const sim = Math.min(1, typeSim + 0.42 * jaccard);
         if (sim > maxSim) maxSim = sim;
       }
       const mmr = lambda * rel - (1 - lambda) * maxSim;

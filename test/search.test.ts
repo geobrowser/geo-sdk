@@ -11,6 +11,7 @@ import {
   compileRoleScanToGql,
   compileSearchIntentToGql,
   computeDbsfNormalizedScores,
+  convertUnitToSi,
   decodeRelayGqlRows,
   expandLocationAdminVariants,
   expandPlaceSpellingVariants,
@@ -18,6 +19,8 @@ import {
   expandTypeIdsWithSubtypes,
   extractNegatedTerms,
   foldDiacritics,
+  getInversePropertyId,
+  getSubpropertyClosure,
   hasSportLeagueConflict,
   isSubtypeOrSame,
   lookupOntologyPropertyId,
@@ -615,5 +618,82 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
     } finally {
       setCachedLiveOntologyGraphForTests(null);
     }
+  });
+
+  test('DR-214 OntologySnapshot v2: aliases, subpropertyEdges, inverseEdges, units, typeRoutes & rigid-sortal MMR', () => {
+    const ontology = buildDynamicOntologyIndex(SAMPLE_SEED);
+    const gpuTypeId = '77777777777747778777777777777777';
+    const hwSpaceId = 'f383499faaaa4bbb8cccddddeeeeffff';
+    const locPropId = '8b41c244fa6a40df966e2ab08dc01b1b';
+    const hqPropId = '367464b3a47d497682f1cc1e14571f63';
+    const formedPropId = '7629dc152f8e4b49990e305d6a122dd9';
+    const capPropId = '698a87061eb746baa36af1daa13c2fc1';
+    const capOfPropId = '66503b2116034f26930150c26adc9786';
+
+    const graph = buildLiveOntologyGraphFromSchema({
+      spaceId: '666b6cf365e248329359cb7393cca449',
+      versionId: 'a'.repeat(64),
+      types: [
+        {
+          id: gpuTypeId,
+          name: 'AIHardware',
+          aliases: ['GPU', 'GPUs', 'ML accelerator'],
+          properties: [],
+        },
+      ],
+      properties: [
+        { id: locPropId, name: 'Located in', aliases: ['based in'], valueType: 'Reference', targetTypes: [] },
+        { id: hqPropId, name: 'Headquarters', valueType: 'Reference', targetTypes: [] },
+        { id: formedPropId, name: 'Location of formation', valueType: 'Reference', targetTypes: [] },
+      ],
+      subtypeEdges: [],
+      subpropertyEdges: [
+        { subpropertyId: hqPropId, superpropertyId: locPropId },
+        { subpropertyId: formedPropId, superpropertyId: locPropId },
+      ],
+      equivalentPropertyEdges: [],
+      inverseEdges: [{ propertyId: capPropId, inverseId: capOfPropId }],
+      units: [
+        {
+          id: '99999999999949998999999999999999',
+          name: 'billion USD',
+          dimensionId: '88888888888848888888888888888888',
+          dimensionName: 'Currency',
+          scale: 1_000_000_000,
+          offset: 0,
+        },
+      ],
+      typeRoutes: [{ typeId: gpuTypeId, spaceIds: [hwSpaceId] }],
+    });
+
+    expect(graph.versionId).toBe('a'.repeat(64));
+    expect(getSubpropertyClosure(graph, locPropId)).toEqual([locPropId, hqPropId, formedPropId]);
+    expect(getInversePropertyId(graph, capPropId)).toBe(capOfPropId);
+    expect(getInversePropertyId(graph, capOfPropId)).toBe(capPropId);
+    expect(lookupOntologyPropertyId(graph, 'based in')).toBe(locPropId);
+    expect(convertUnitToSi(graph, 2.5, 'billion USD')?.value).toBe(2_500_000_000);
+
+    // 3-char acronym `GPUs` resolves via `sys.Alias` and inherits `Geo` Root `typeRoutes`!
+    const reconciled = reconcileTypesWithLiveOntology({
+      preferredTypes: [],
+      qualifierTokens: ['gpus', 'machine', 'learning'],
+      ontology,
+      liveGraph: graph,
+    });
+    expect(reconciled[0]?.id).toBe(gpuTypeId);
+    expect(reconciled[0]?.primarySpaceIds[0]).toBe(hwSpaceId);
+
+    // Rigid-sortal MMR promotes distinct rigid sortals (`Person` vs `Country`) over 5 `Person` homonyms!
+    const mmr = applyTypeAwareMmr(
+      [
+        { score: 100, primaryType: 'Person', title: 'Michael I. Jordan' },
+        { score: 94, primaryType: 'Athlete', title: 'Michael Jordan' },
+        { score: 92, primaryType: 'Person', title: 'Jordan Noone' },
+        { score: 88, primaryType: 'Country', title: 'Jordan' },
+      ],
+      3,
+    );
+    expect(mmr[0]?.title).toBe('Michael I. Jordan');
+    expect(mmr.slice(0, 3).some(x => x.primaryType === 'Country')).toBe(true);
   });
 });

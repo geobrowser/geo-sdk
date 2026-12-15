@@ -382,6 +382,8 @@ export const SHOULD_INDEX_PROPERTY_ID = '7aec2d9bdf1e4c159e6b40aeea35da3b';
 export interface LiveOntologyTypeRecord {
   readonly id: string;
   readonly name: string;
+  readonly aliases?: readonly string[];
+  readonly spaceIds?: readonly string[];
 }
 
 export interface LiveOntologySubtypeEdge {
@@ -389,20 +391,55 @@ export interface LiveOntologySubtypeEdge {
   readonly supertypeId: string;
 }
 
+export interface LiveOntologySubpropertyEdge {
+  readonly subpropertyId: string;
+  readonly superpropertyId: string;
+}
+
+export interface LiveOntologyEquivalentPropertyEdge {
+  readonly propertyId: string;
+  readonly equivalentId: string;
+}
+
+export interface LiveOntologyInverseEdge {
+  readonly propertyId: string;
+  readonly inverseId: string;
+}
+
+export interface LiveOntologyUnit {
+  readonly id: string;
+  readonly name: string;
+  readonly dimensionId: string | null;
+  readonly dimensionName: string | null;
+  readonly scale: number;
+  readonly offset: number;
+}
+
 export interface LiveOntologyPropertyRecord {
   readonly id: string;
   readonly name: string;
+  readonly aliases?: readonly string[];
+  readonly valueType?: string | null;
+  readonly inverseLabel?: string | null;
+  readonly unitId?: string | null;
+  readonly maxCount?: number;
 }
 
 export interface LiveOntologyGraph {
   readonly loadedAt: number;
+  readonly versionId: string | null;
   readonly typeNameById: ReadonlyMap<string, string>;
   readonly typeIdsByPhrase: ReadonlyMap<string, readonly string[]>;
+  readonly typeSpaceIdsById: ReadonlyMap<string, readonly string[]>;
   readonly directSubtypesById: ReadonlyMap<string, readonly string[]>;
   readonly directSupertypesById: ReadonlyMap<string, readonly string[]>;
   readonly subtypeClosureById: ReadonlyMap<string, readonly string[]>;
   readonly supertypeClosureById: ReadonlyMap<string, readonly string[]>;
   readonly propIdByNameLower: ReadonlyMap<string, string>;
+  readonly subpropertyClosureById: ReadonlyMap<string, readonly string[]>;
+  readonly inversePropertyById: ReadonlyMap<string, string>;
+  readonly unitsById: ReadonlyMap<string, LiveOntologyUnit>;
+  readonly unitsByNameLower: ReadonlyMap<string, LiveOntologyUnit>;
   readonly nonIndexedTypeIds: ReadonlySet<string>;
 }
 
@@ -414,12 +451,19 @@ const ontologyWarmSingleflight = new SingleflightGroup<string, LiveOntologyGraph
 export function buildLiveOntologyGraph(opts: {
   readonly types: readonly LiveOntologyTypeRecord[];
   readonly subtypeEdges: readonly LiveOntologySubtypeEdge[];
+  readonly subpropertyEdges?: readonly LiveOntologySubpropertyEdge[];
+  readonly equivalentPropertyEdges?: readonly LiveOntologyEquivalentPropertyEdge[];
+  readonly inverseEdges?: readonly LiveOntologyInverseEdge[];
+  readonly units?: readonly LiveOntologyUnit[];
+  readonly typeRoutes?: ReadonlyArray<{ readonly typeId: string; readonly spaceIds: readonly string[] }>;
   readonly properties?: readonly LiveOntologyPropertyRecord[];
   readonly nonIndexedTypeIds?: readonly string[];
+  readonly versionId?: string | null;
   readonly loadedAt?: number;
 }): LiveOntologyGraph {
   const typeNameById = new Map<string, string>();
   const phraseMap = new Map<string, Set<string>>();
+  const directTypeSpaces = new Map<string, string[]>();
 
   const registerPhrase = (phrase: string, tid: string) => {
     const clean = normalizePhrase(phrase);
@@ -441,6 +485,18 @@ export function buildLiveOntologyGraph(opts: {
     }
   };
 
+  const appendTypeSpaces = (tid: string, rawSpaces: readonly string[]) => {
+    let list = directTypeSpaces.get(tid);
+    if (!list) {
+      list = [];
+      directTypeSpaces.set(tid, list);
+    }
+    for (const rs of rawSpaces) {
+      const sid = safeNormHex(rs);
+      if (sid && !list.includes(sid) && list.length < 8) list.push(sid);
+    }
+  };
+
   for (const t of opts.types) {
     const id = safeNormHex(t.id);
     const name = t.name.trim();
@@ -451,6 +507,15 @@ export function buildLiveOntologyGraph(opts: {
     if (split && split.toLowerCase() !== name.toLowerCase()) {
       registerPhrase(split, id);
     }
+    for (const alias of t.aliases ?? []) {
+      if (alias.trim()) registerPhrase(alias.trim(), id);
+    }
+    if (t.spaceIds && t.spaceIds.length > 0) appendTypeSpaces(id, t.spaceIds);
+  }
+
+  for (const route of opts.typeRoutes ?? []) {
+    const tid = safeNormHex(route.typeId);
+    if (tid && route.spaceIds.length > 0) appendTypeSpaces(tid, route.spaceIds);
   }
 
   const directSub = new Map<string, Set<string>>();
@@ -473,7 +538,12 @@ export function buildLiveOntologyGraph(opts: {
     sups.add(sup);
   }
 
-  const allNodeIds = new Set<string>([...typeNameById.keys(), ...directSub.keys(), ...directSup.keys()]);
+  const allNodeIds = new Set<string>([
+    ...typeNameById.keys(),
+    ...directSub.keys(),
+    ...directSup.keys(),
+    ...directTypeSpaces.keys(),
+  ]);
   const bfsClosure = (start: string, adj: ReadonlyMap<string, ReadonlySet<string>>, cap: number): string[] => {
     const visited = new Set<string>([start]);
     const queue: string[] = [start];
@@ -499,14 +569,93 @@ export function buildLiveOntologyGraph(opts: {
     supertypeClosureById.set(id, bfsClosure(id, directSup, 32));
   }
 
+  const typeSpaceIdsById = new Map<string, readonly string[]>();
+  for (const id of allNodeIds) {
+    const merged: string[] = [];
+    const seen = new Set<string>();
+    for (const subId of subtypeClosureById.get(id) ?? [id]) {
+      for (const sid of directTypeSpaces.get(subId) ?? []) {
+        if (!seen.has(sid) && merged.length < 8) {
+          seen.add(sid);
+          merged.push(sid);
+        }
+      }
+      if (merged.length >= 8) break;
+    }
+    if (merged.length > 0) typeSpaceIdsById.set(id, merged);
+  }
+
   const propIdByNameLower = new Map<string, string>();
+  const registerPropKey = (rawKey: string, pid: string) => {
+    const k = rawKey.trim().toLowerCase();
+    if (!k) return;
+    if (!propIdByNameLower.has(k)) propIdByNameLower.set(k, pid);
+    const norm = normalizePhrase(k);
+    if (norm && !propIdByNameLower.has(norm)) propIdByNameLower.set(norm, pid);
+  };
   for (const p of opts.properties ?? []) {
     const id = safeNormHex(p.id);
-    const name = p.name.trim().toLowerCase();
-    if (!id || !name) continue;
-    if (!propIdByNameLower.has(name)) propIdByNameLower.set(name, id);
-    const norm = normalizePhrase(name);
-    if (norm && !propIdByNameLower.has(norm)) propIdByNameLower.set(norm, id);
+    if (!id || !p.name.trim()) continue;
+    registerPropKey(p.name, id);
+    for (const al of p.aliases ?? []) registerPropKey(al, id);
+    if (p.inverseLabel) registerPropKey(p.inverseLabel, id);
+  }
+
+  // Downward `SubpropertyOf ∪ symmetric(EquivalentProperty)` closure (bounded <= 24 per DR-214 §3.4).
+  const propAdj = new Map<string, Set<string>>();
+  const addPropEdge = (from: string, to: string) => {
+    if (!from || !to || from === to) return;
+    let s = propAdj.get(from);
+    if (!s) {
+      s = new Set();
+      propAdj.set(from, s);
+    }
+    s.add(to);
+  };
+  for (const e of opts.subpropertyEdges ?? []) {
+    const sub = safeNormHex(e.subpropertyId);
+    const sup = safeNormHex(e.superpropertyId);
+    if (sub && sup) addPropEdge(sup, sub);
+  }
+  for (const e of opts.equivalentPropertyEdges ?? []) {
+    const a = safeNormHex(e.propertyId);
+    const b = safeNormHex(e.equivalentId);
+    if (a && b) {
+      addPropEdge(a, b);
+      addPropEdge(b, a);
+    }
+  }
+  const subpropertyClosureById = new Map<string, readonly string[]>();
+  for (const pid of propAdj.keys()) {
+    subpropertyClosureById.set(pid, bfsClosure(pid, propAdj, 24));
+  }
+
+  const inversePropertyById = new Map<string, string>();
+  for (const e of opts.inverseEdges ?? []) {
+    const a = safeNormHex(e.propertyId);
+    const b = safeNormHex(e.inverseId);
+    if (a && b && a !== b) {
+      if (!inversePropertyById.has(a)) inversePropertyById.set(a, b);
+      if (!inversePropertyById.has(b)) inversePropertyById.set(b, a);
+    }
+  }
+
+  const unitsById = new Map<string, LiveOntologyUnit>();
+  const unitsByNameLower = new Map<string, LiveOntologyUnit>();
+  for (const u of opts.units ?? []) {
+    const uid = safeNormHex(u.id);
+    const nm = u.name.trim();
+    if (!uid || !nm || !Number.isFinite(u.scale) || u.scale === 0) continue;
+    const rec: LiveOntologyUnit = {
+      id: uid,
+      name: nm,
+      dimensionId: safeNormHex(u.dimensionId),
+      dimensionName: u.dimensionName?.trim() || null,
+      scale: u.scale,
+      offset: Number.isFinite(u.offset) ? u.offset : 0,
+    };
+    unitsById.set(uid, rec);
+    unitsByNameLower.set(nm.toLowerCase(), rec);
   }
 
   const nonIndexedTypeIds = new Set<string>();
@@ -517,13 +666,19 @@ export function buildLiveOntologyGraph(opts: {
 
   return {
     loadedAt: opts.loadedAt ?? Date.now(),
+    versionId: opts.versionId ?? null,
     typeNameById,
     typeIdsByPhrase: new Map([...phraseMap.entries()].map(([k, v]) => [k, [...v]])),
+    typeSpaceIdsById,
     directSubtypesById: new Map([...directSub.entries()].map(([k, v]) => [k, [...v]])),
     directSupertypesById: new Map([...directSup.entries()].map(([k, v]) => [k, [...v]])),
     subtypeClosureById,
     supertypeClosureById,
     propIdByNameLower,
+    subpropertyClosureById,
+    inversePropertyById,
+    unitsById,
+    unitsByNameLower,
     nonIndexedTypeIds,
   };
 }
@@ -534,7 +689,14 @@ export function buildLiveOntologyGraphFromSchema(schema: GeoOntologySchema, load
   const subtypeEdges: LiveOntologySubtypeEdge[] = [...(schema.subtypeEdges ?? [])];
   const nonIndexed = new Set<string>(schema.nonIndexedTypeIds ?? []);
   for (const t of schema.types ?? []) {
-    if (t.name) types.push({ id: t.id, name: t.name });
+    if (t.name) {
+      types.push({
+        id: t.id,
+        name: t.name,
+        aliases: t.aliases,
+        spaceIds: t.spaceIds,
+      });
+    }
     if (t.shouldIndex === false) nonIndexed.add(t.id);
     for (const sup of t.subtypeOf ?? []) {
       subtypeEdges.push({ subtypeId: t.id, supertypeId: sup });
@@ -542,15 +704,68 @@ export function buildLiveOntologyGraphFromSchema(schema: GeoOntologySchema, load
   }
   const properties: LiveOntologyPropertyRecord[] = [];
   for (const p of schema.properties ?? []) {
-    if (p.name) properties.push({ id: p.id, name: p.name });
+    if (p.name) {
+      properties.push({
+        id: p.id,
+        name: p.name,
+        aliases: p.aliases,
+        valueType: p.valueType,
+        inverseLabel: p.inverseLabel,
+        unitId: p.unitId,
+        maxCount: p.maxCount,
+      });
+    }
   }
+  const units: LiveOntologyUnit[] = (schema.units ?? []).map(u => ({
+    id: u.id,
+    name: u.name,
+    dimensionId: u.dimensionId ?? null,
+    dimensionName: u.dimensionName ?? null,
+    scale: u.scale,
+    offset: u.offset,
+  }));
   return buildLiveOntologyGraph({
     types,
     subtypeEdges,
+    subpropertyEdges: schema.subpropertyEdges,
+    equivalentPropertyEdges: schema.equivalentPropertyEdges,
+    inverseEdges: schema.inverseEdges,
+    units,
+    typeRoutes: schema.typeRoutes,
     properties,
     nonIndexedTypeIds: [...nonIndexed],
+    versionId: schema.versionId ?? null,
     loadedAt,
   });
+}
+
+/** Returns `[propId, ...subpropertiesAndEquivalents]` capped at `max` (`DR-214` §3.4). */
+export function getSubpropertyClosure(graph: LiveOntologyGraph | null, propId: string, max = 8): string[] {
+  const norm = safeNormHex(propId);
+  if (!norm) return [];
+  if (!graph) return [norm];
+  const closure = graph.subpropertyClosureById.get(norm);
+  if (!closure || closure.length === 0) return [norm];
+  return closure.slice(0, max);
+}
+
+/** Returns the symmetric `sys.InverseOf` property UUID of `propId`, or `null` if none exists. */
+export function getInversePropertyId(graph: LiveOntologyGraph | null, propId: string): string | null {
+  const norm = safeNormHex(propId);
+  if (!graph || !norm) return null;
+  return graph.inversePropertyById.get(norm) ?? null;
+}
+
+/** Converts a numeric value in `unitName` to SI base value `(value + offset) * scale` (`DR-214` §3.5). */
+export function convertUnitToSi(
+  graph: LiveOntologyGraph | null,
+  value: number,
+  unitName: string,
+): { readonly value: number; readonly dimensionId: string | null } | null {
+  if (!graph || !Number.isFinite(value)) return null;
+  const u = graph.unitsByNameLower.get(unitName.trim().toLowerCase());
+  if (!u) return null;
+  return { value: (value + u.offset) * u.scale, dimensionId: u.dimensionId };
 }
 
 /** Returns `[typeId, ...transitiveSubtypes]` capped at `max` (default 32 = GeoDB `MAX_TYPE_FILTER`). */
@@ -702,9 +917,12 @@ export function reconcileTypesWithLiveOntology(opts: {
 
   const buildLiveIndexedType = (first: LiveOntologyTypeRecord, base?: IndexedOntologyType): IndexedOntologyType => {
     const subs = expandTypeIdsWithSubtypes(liveGraph, [first.id], 16);
+    const liveRoutedSpaces = liveGraph.typeSpaceIdsById.get(first.id) ?? [];
     const inheritedSpaces = [
       ...new Set([
+        ...liveRoutedSpaces,
         ...(base?.primarySpaceIds ?? []),
+        ...subs.flatMap(sid => liveGraph.typeSpaceIdsById.get(sid) ?? []),
         ...subs.flatMap(sid => ontology.typesById.get(sid)?.primarySpaceIds ?? []),
         ...ontology.canonicalHubSpaces,
       ]),
@@ -712,7 +930,7 @@ export function reconcileTypesWithLiveOntology(opts: {
     return {
       id: first.id,
       name: first.name,
-      label: base?.label || first.name,
+      label: base?.label || splitCamelCase(first.name) || first.name,
       phrases: base?.phrases ?? [normalizePhrase(first.name)],
       spaceIds: inheritedSpaces,
       primarySpaceIds: inheritedSpaces.slice(0, 4),
@@ -724,20 +942,27 @@ export function reconcileTypesWithLiveOntology(opts: {
 
   if (preferredTypes.length > 0) {
     return preferredTypes.map(t => {
-      if (liveGraph.typeNameById.has(t.id) && t.primarySpaceIds.length > 0) return t;
+      const liveRouted = liveGraph.typeSpaceIdsById.get(t.id);
+      if (liveGraph.typeNameById.has(t.id)) {
+        if (t.appIds.length > 0 && (!liveRouted || liveRouted.every(s => t.spaceIds.includes(s)))) {
+          return t;
+        }
+        return buildLiveIndexedType({ id: t.id, name: liveGraph.typeNameById.get(t.id)! }, t);
+      }
       const liveHit = resolveLiveOntologyTypesByPhrase(liveGraph, t.name)[0];
       if (!liveHit) return t;
       return buildLiveIndexedType(liveHit, t);
     });
   }
 
-  for (let n = Math.min(2, qualifierTokens.length); n >= 1; n--) {
+  for (let n = Math.min(3, qualifierTokens.length); n >= 1; n--) {
     for (let i = 0; i <= qualifierTokens.length - n; i++) {
       const phrase = qualifierTokens.slice(i, i + n).join(' ');
-      if (phrase.length < 4 || NON_PLACE_MODIFIER_WORDS.has(phrase.toLowerCase())) continue;
+      if (phrase.length < 3 || NON_PLACE_MODIFIER_WORDS.has(phrase.toLowerCase())) continue;
       const liveHit = resolveLiveOntologyTypesByPhrase(liveGraph, phrase)[0];
       if (liveHit) {
-        return [ontology.typesById.get(liveHit.id) ?? buildLiveIndexedType(liveHit)];
+        const existing = ontology.typesById.get(liveHit.id);
+        return [buildLiveIndexedType(liveHit, existing)];
       }
     }
   }

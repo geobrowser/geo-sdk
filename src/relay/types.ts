@@ -241,9 +241,11 @@ export interface GeoTypeSchema {
   readonly id: string;
   readonly name: string | null;
   readonly description?: string | null;
+  readonly aliases?: readonly string[];
   readonly entityCount?: number;
   readonly relevanceScore?: number;
   readonly subtypeOf?: readonly string[];
+  readonly spaceIds?: readonly string[];
   readonly shouldIndex?: boolean;
   readonly properties: readonly GeoNamedRef[];
 }
@@ -252,13 +254,46 @@ export interface GeoPropertySchema {
   readonly id: string;
   readonly name: string | null;
   readonly description?: string | null;
+  readonly aliases?: readonly string[];
   readonly valueType: string | null;
+  readonly inverseLabel?: string | null;
+  readonly unitId?: string | null;
+  readonly maxCount?: number;
   readonly targetTypes: readonly GeoNamedRef[];
 }
 
 export interface GeoOntologySubtypeEdge {
   readonly subtypeId: string;
   readonly supertypeId: string;
+}
+
+export interface GeoOntologySubpropertyEdge {
+  readonly subpropertyId: string;
+  readonly superpropertyId: string;
+}
+
+export interface GeoOntologyEquivalentPropertyEdge {
+  readonly propertyId: string;
+  readonly equivalentId: string;
+}
+
+export interface GeoOntologyInverseEdge {
+  readonly propertyId: string;
+  readonly inverseId: string;
+}
+
+export interface GeoOntologyUnit {
+  readonly id: string;
+  readonly name: string;
+  readonly dimensionId?: string | null;
+  readonly dimensionName?: string | null;
+  readonly scale: number;
+  readonly offset: number;
+}
+
+export interface GeoOntologyTypeSpaceRoute {
+  readonly typeId: string;
+  readonly spaceIds: readonly string[];
 }
 
 export interface GeoSpaceSchema {
@@ -269,7 +304,14 @@ export interface GeoSpaceSchema {
 }
 
 export interface GeoOntologySchema extends GeoSpaceSchema {
+  readonly versionId?: string | null;
+  readonly overlaySpaceId?: string | null;
   readonly subtypeEdges?: readonly GeoOntologySubtypeEdge[];
+  readonly subpropertyEdges?: readonly GeoOntologySubpropertyEdge[];
+  readonly equivalentPropertyEdges?: readonly GeoOntologyEquivalentPropertyEdge[];
+  readonly inverseEdges?: readonly GeoOntologyInverseEdge[];
+  readonly units?: readonly GeoOntologyUnit[];
+  readonly typeRoutes?: readonly GeoOntologyTypeSpaceRoute[];
   readonly nonIndexedTypeIds?: readonly string[];
 }
 

@@ -41,7 +41,7 @@ export interface RelaySemanticHit {
   readonly lexicalScore?: number;
   readonly vectorScore?: number;
   readonly matchedLegs?: number;
-  readonly semanticMode?: 'vector' | 'hybrid' | 'bm25';
+  readonly semanticMode?: 'vector' | 'hybrid' | 'bm25' | 'typeahead' | 'exact';
 }
 
 interface RelaySearchWireHit {
@@ -84,12 +84,14 @@ function readServerEnv(key: string): string {
  */
 export async function queryRelaySemanticSearch(opts: {
   readonly query: string;
-  readonly mode: 'vector' | 'hybrid' | 'bm25';
+  readonly mode: 'vector' | 'hybrid' | 'bm25' | 'typeahead' | 'exact';
   readonly spaceIds: readonly string[];
   readonly limit?: number;
   readonly typeId?: string;
   /** Optional multi-type filter (e.g. live Ontology subtype closure, up to 32 IDs). */
   readonly typeIds?: readonly string[];
+  readonly alignOntology?: boolean;
+  readonly nameOnly?: boolean;
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
   readonly fetchImpl?: typeof fetch;
@@ -140,11 +142,15 @@ export async function queryRelaySemanticSearch(opts: {
       spaceIds: chunkSpaces,
       limit: perChunkLimit,
       hydrate: 'card',
+      alignOntology: opts.alignOntology ?? true,
+      ...(opts.nameOnly ? { nameOnly: true } : {}),
       ...(opts.mode === 'hybrid'
         ? { prefix: true, fuzzy: true, tiePrior: true }
         : opts.mode === 'bm25'
           ? { prefix: true, fuzzy: false, tiePrior: true }
-          : {}),
+          : opts.mode === 'typeahead'
+            ? { tiePrior: true }
+            : {}),
     };
     const cleanTypeIds = [...new Set((opts.typeIds ?? []).filter(isValidHexId).map(t => normalizeHexId(t)))]
       .slice(0, 32)
