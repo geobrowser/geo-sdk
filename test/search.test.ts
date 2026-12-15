@@ -11,6 +11,7 @@ import {
   compileQueryToIr,
   compileRoleScanToGql,
   compileSearchIntentToGql,
+  computeCalibratedStaticPrior,
   computeDbsfNormalizedScores,
   convertUnitToSi,
   decodeRelayGqlRows,
@@ -23,6 +24,7 @@ import {
   getInversePropertyId,
   getSubpropertyClosure,
   hasSportLeagueConflict,
+  isSentenceLikeHeadline,
   isSubtypeOrSame,
   lookupOntologyPropertyId,
   mergeStructuredIrIntoPlan,
@@ -954,5 +956,55 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
     expect(mercuryMmr[0]?.title).toBe('Mercury');
     expect(mercuryMmr.slice(0, 3).some(x => x.title === 'Mercury (element)')).toBe(true);
     expect(selectTopOntologyRoutedSpaces(dagGraph, [spA], 4)).toEqual([spB, spC]);
+  });
+
+  test('computeCalibratedStaticPrior damps thin view spikes, isSentenceLikeHeadline detects claims, and similarToEntityId posts seed id', async () => {
+    const richEntity = computeCalibratedStaticPrior({
+      authorityViews: 500_000,
+      description: 'American multinational technology company headquartered in Cupertino, California.',
+      imageUrl: 'https://f.geobrowser.io/apple',
+      types: [{ id: '1', name: 'Company' }],
+      isCurated: true,
+    });
+    const thinSpike = computeCalibratedStaticPrior({
+      authorityViews: 8_700_000,
+      description: '',
+      imageUrl: '',
+      types: [],
+      isCurated: false,
+    });
+    expect(richEntity.authorityDampFactor).toBe(1.0);
+    expect(thinSpike.authorityDampFactor).toBeLessThan(0.45);
+    expect(richEntity.staticPrior).toBeGreaterThan(thinSpike.staticPrior);
+
+    // Sentence-case headlines & Claims detected structurally without breaking Title-Case entities
+    expect(isSentenceLikeHeadline('Chicago mayor demands data center moratorium after community backlash')).toBe(true);
+    expect(isSentenceLikeHeadline('Some Claim', [{ name: 'Claim' }])).toBe(true);
+    expect(isSentenceLikeHeadline('Toyota Technological Institute at Chicago')).toBe(false);
+    expect(isSentenceLikeHeadline('The Lord of the Rings: The Fellowship of the Ring')).toBe(false);
+    expect(isSentenceLikeHeadline('Star Wars: Episode V - The Empire Strikes Back')).toBe(false);
+
+    // queryRelaySemanticSearch forwards similarToEntityId cleanly even with empty query
+    let capturedBody: Record<string, unknown> = {};
+    const seedId = '33333333333343338333333333333333';
+    const spaceId = '11111111111141118111111111111111';
+    const simHits = await queryRelaySemanticSearch({
+      query: '',
+      mode: 'vector',
+      similarToEntityId: seedId,
+      spaceIds: [spaceId],
+      relayToken: 'test-token',
+      fetchImpl: (async (_url, init) => {
+        capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        return new Response(
+          JSON.stringify({
+            results: [{ id: '44444444444444448444444444444444', spaceId, name: 'Arrival', score: 0.88 }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }) as typeof fetch,
+    });
+    expect(capturedBody.similarToEntityId).toBe(seedId);
+    expect(simHits[0]?.name).toBe('Arrival');
   });
 });

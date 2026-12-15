@@ -372,6 +372,108 @@ export function extractParentheticalAliasKey(raw: string): string | null {
   return key.length >= 3 ? key : null;
 }
 
+export function computeCalibratedStaticPrior(opts: {
+  readonly authorityViews: number;
+  readonly description?: string;
+  readonly imageUrl?: string;
+  readonly types?: ReadonlyArray<{ readonly id?: string; readonly name?: string }>;
+  readonly isCurated?: boolean;
+  readonly matchedGraphEdge?: boolean;
+  readonly isThinImportStub?: boolean;
+}): {
+  readonly staticPrior: number;
+  readonly completeness: number;
+  readonly authorityDampFactor: number;
+} {
+  const descLen = (opts.description ?? '').trim().length;
+  const hasRichDesc = descLen >= 24;
+  const hasAnyDesc = descLen > 0;
+  const hasImage = Boolean((opts.imageUrl ?? '').trim());
+  const hasTypes = (opts.types?.length ?? 0) > 0;
+
+  let completeness = 0;
+  if (hasRichDesc) completeness += 0.35;
+  else if (hasAnyDesc) completeness += 0.15;
+  if (hasImage) completeness += 0.25;
+  if (hasTypes) completeness += 0.2;
+  if (opts.isCurated || opts.matchedGraphEdge) completeness += 0.2;
+  completeness = Math.min(1, completeness);
+
+  let authorityDampFactor = 1.0;
+  if (opts.isThinImportStub) authorityDampFactor = 0.3;
+  else if (!hasAnyDesc && !hasImage) authorityDampFactor = 0.38;
+  else if (!hasRichDesc && !hasImage) authorityDampFactor = 0.58;
+  else if (!hasRichDesc || !hasImage) authorityDampFactor = 0.82;
+
+  const views = Number.isFinite(opts.authorityViews) && opts.authorityViews > 0 ? opts.authorityViews : 0;
+  const logSat = Math.min(1, Math.log10(views + 1) / 7.5);
+  const calibratedViews = authorityDampFactor * logSat;
+  const staticPrior = Math.max(0, Math.min(1, 0.62 * calibratedViews + 0.38 * completeness));
+  return { staticPrior, completeness, authorityDampFactor };
+}
+
+const HEADLINE_TYPE_RE = /^(?:claim|news|news\s*article|news\s*story|article|blog\s*post|post)$/i;
+const TITLE_MINOR_WORDS = new Set([
+  'a',
+  'an',
+  'the',
+  'and',
+  'or',
+  'but',
+  'nor',
+  'for',
+  'of',
+  'in',
+  'on',
+  'at',
+  'to',
+  'by',
+  'as',
+  'vs',
+  'via',
+  'per',
+  'with',
+  'from',
+  'into',
+  'onto',
+  'over',
+  'under',
+  'near',
+  'del',
+  'de',
+  'la',
+  'le',
+  'du',
+  'et',
+  'von',
+  'van',
+  'der',
+]);
+
+/**
+ * General structural detector for sentence-case news headlines & Claim entities
+ * (e.g. `"Chicago mayor demands data center moratorium after community backlash"`) that
+ * otherwise hijack exact/prefix entity lookups. Title-Case proper nouns (films, books,
+ * universities) have minor stopwords lowercase rather than `>= 4` lowercase content words.
+ */
+export function isSentenceLikeHeadline(
+  name: string,
+  types?: ReadonlyArray<{ readonly id?: string; readonly name?: string }>,
+): boolean {
+  if (types?.some(t => HEADLINE_TYPE_RE.test((t.name ?? '').trim()))) return true;
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  if (words.length < 7) return false;
+  let lowercaseContentWords = 0;
+  for (let i = 1; i < words.length; i++) {
+    const clean = words[i]!.replace(/^[^A-Za-z]+|[^A-Za-z]+$/g, '');
+    if (clean.length < 4) continue;
+    if (/^[a-z]/.test(clean) && !TITLE_MINOR_WORDS.has(clean)) {
+      lowercaseContentWords++;
+    }
+  }
+  return lowercaseContentWords >= 4;
+}
+
 /**
  * Selects a co-type-coherent pair of compare anchors (`"Inception vs Interstellar"`) so two entities
  * sharing a Type or `Subtype of` lineage (`Film + Film`) beat accidental homonyms (`Company + Film`).

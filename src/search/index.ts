@@ -93,6 +93,8 @@ export async function queryRelaySemanticSearch(opts: {
   readonly typeIds?: readonly string[];
   readonly alignOntology?: boolean;
   readonly nameOnly?: boolean;
+  /** Optional seed entity UUID for 0ms stored-vector similarity (`POST /v1/knowledge/search`). */
+  readonly similarToEntityId?: string;
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
   readonly fetchImpl?: typeof fetch;
@@ -109,11 +111,13 @@ export async function queryRelaySemanticSearch(opts: {
   if (readServerEnv('GEO_LIVE_TEST') === '0' && opts.relayToken === undefined) return [];
 
   const query = opts.query.trim();
+  const similarTo =
+    opts.similarToEntityId && isValidHexId(opts.similarToEntityId) ? normalizeHexId(opts.similarToEntityId) : undefined;
   const spaces = [...new Set(opts.spaceIds.filter(isValidHexId).map(s => normalizeHexId(s)))].slice(
     0,
     MAX_VECTOR_SPACES_PER_CALL * MAX_VECTOR_CHUNKS,
   );
-  if (!query || spaces.length === 0) return [];
+  if ((!query && !similarTo) || spaces.length === 0) return [];
 
   const relayOrigin = (
     opts.relayOrigin ??
@@ -144,6 +148,7 @@ export async function queryRelaySemanticSearch(opts: {
       limit: perChunkLimit,
       hydrate: 'card',
       alignOntology: opts.alignOntology ?? true,
+      ...(similarTo ? { similarToEntityId: similarTo } : {}),
       ...(opts.nameOnly ? { nameOnly: true } : {}),
       ...(opts.mode === 'hybrid'
         ? { prefix: true, fuzzy: true, tiePrior: true }
