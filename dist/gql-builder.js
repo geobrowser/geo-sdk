@@ -37,19 +37,51 @@ export function parseWhereRules(raw, propertyValueTypes) {
         return [];
     try {
         const parsed = JSON.parse(trimmed);
+        const out = [];
+        // Support Space App / Tables map form: `{ "<32-hex prop>": { eq: val, gte: ..., lt: ... } }`
+        if (parsed &&
+            typeof parsed === 'object' &&
+            !Array.isArray(parsed) &&
+            !Array.isArray(parsed.rules) &&
+            typeof parsed.property !== 'string' &&
+            typeof parsed.prop !== 'string') {
+            for (const [rawProp, rawCond] of Object.entries(parsed)) {
+                if (!isValidHexId(rawProp) || !rawCond || typeof rawCond !== 'object' || Array.isArray(rawCond))
+                    continue;
+                const propHex = normalizeHexId(rawProp, 'propertyId');
+                const schemaType = propertyValueTypes?.[propHex];
+                for (const [rawOp, opVal] of Object.entries(rawCond)) {
+                    const op = normalizeFilterOp(rawOp);
+                    if (!op)
+                        continue;
+                    const value = opVal;
+                    const looksLikeEntityId = (v) => typeof v === 'string' && (v.startsWith('id:') || (!schemaType && isValidHexId(v)));
+                    const isReference = schemaType === 'Reference' ||
+                        looksLikeEntityId(value) ||
+                        (Array.isArray(value) && value.length > 0 && value.every(looksLikeEntityId));
+                    out.push({ property: propHex, op, value, isReference });
+                }
+            }
+            return out;
+        }
         const items = Array.isArray(parsed)
             ? parsed
             : parsed && typeof parsed === 'object' && Array.isArray(parsed.rules)
-                ? (parsed.rules)
+                ? parsed.rules
                 : parsed && typeof parsed === 'object'
                     ? [parsed]
                     : [];
-        const out = [];
         for (const item of items) {
             if (!item || typeof item !== 'object')
                 continue;
             const rec = item;
-            const prop = typeof rec.property === 'string' ? rec.property : typeof rec.prop === 'string' ? rec.prop : '';
+            const prop = typeof rec.property === 'string'
+                ? rec.property
+                : typeof rec.prop === 'string'
+                    ? rec.prop
+                    : typeof rec.field === 'string'
+                        ? rec.field
+                        : '';
             const rawOp = typeof rec.op === 'string' ? rec.op : 'eq';
             const op = normalizeFilterOp(rawOp);
             if (!prop || !isValidHexId(prop) || !op)
@@ -135,7 +167,13 @@ export function parseOrderSpec(raw) {
             const first = Array.isArray(parsed) ? parsed[0] : parsed;
             if (first && typeof first === 'object') {
                 const rec = first;
-                const prop = typeof rec.property === 'string' ? rec.property : typeof rec.prop === 'string' ? rec.prop : '';
+                const prop = typeof rec.property === 'string'
+                    ? rec.property
+                    : typeof rec.prop === 'string'
+                        ? rec.prop
+                        : typeof rec.field === 'string'
+                            ? rec.field
+                            : '';
                 const dir = String(rec.direction ?? rec.dir ?? 'asc').toLowerCase();
                 if (prop && isValidHexId(prop)) {
                     return {
