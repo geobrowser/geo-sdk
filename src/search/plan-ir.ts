@@ -38,6 +38,7 @@ export interface FactoidIrSpec {
   readonly anchor: string;
   readonly relation: FactoidRelationKind;
   readonly answerTypeHint: 'Person' | 'Place' | 'Year';
+  readonly subjectTypeHint?: string;
 }
 
 export interface NumericFilterIr {
@@ -537,20 +538,41 @@ const FACTOID_PATTERNS: ReadonlyArray<{
   readonly re: RegExp;
   readonly relation: FactoidRelationKind;
   readonly answerTypeHint: FactoidIrSpec['answerTypeHint'];
+  readonly subjectTypeHint?: string;
 }> = [
-  { re: /^who\s+(?:directed|was\s+the\s+director\s+of)\s+(.+?)\??$/i, relation: 'director', answerTypeHint: 'Person' },
+  { re: /^who\s+(?:directed|was\s+the\s+director\s+of)\s+(.+?)\??$/i, relation: 'director', answerTypeHint: 'Person', subjectTypeHint: 'film' },
   {
     re: /^who\s+(?:wrote|authored|was\s+the\s+author\s+of)\s+(.+?)\??$/i,
     relation: 'author',
     answerTypeHint: 'Person',
+    subjectTypeHint: 'book',
   },
   {
-    re: /^who\s+(?:founded|was\s+the\s+founder\s+of|started)\s+(.+?)\??$/i,
+    re: /^who\s+(?:founded|co-?founded|was\s+the\s+founder\s+of|started)\s+(.+?)\??$/i,
     relation: 'founder',
     answerTypeHint: 'Person',
+    subjectTypeHint: 'company',
   },
   {
-    re: /^who\s+(?:created|invented|designed|painted|sculpted|made)\s+(.+?)\??$/i,
+    re: /^who\s+(?:painted|sculpted|was\s+the\s+(?:painter|sculptor|artist)\s+of)\s+(.+?)\??$/i,
+    relation: 'creator',
+    answerTypeHint: 'Person',
+    subjectTypeHint: 'artwork',
+  },
+  {
+    re: /^who\s+(?:architected|was\s+the\s+architect\s+of)\s+(.+?)\??$/i,
+    relation: 'creator',
+    answerTypeHint: 'Person',
+    subjectTypeHint: 'building',
+  },
+  {
+    re: /^who\s+(?:developed|programmed)\s+(.+?)\??$/i,
+    relation: 'creator',
+    answerTypeHint: 'Person',
+    subjectTypeHint: 'software',
+  },
+  {
+    re: /^who\s+(?:created|invented|designed|built|made|was\s+the\s+(?:creator|inventor|designer)\s+of)\s+(.+?)\??$/i,
     relation: 'creator',
     answerTypeHint: 'Person',
   },
@@ -965,8 +987,8 @@ export function compileQueryToIr(rawQuery: string, intent: ParsedNlIntent, ontol
     if (m?.[1]) {
       const anchor = m[1]
         .trim()
-        .replace(/^(?:the\s+(?:movie|film|book|novel|company|city|monument|landmark|album|song)\s+)/i, '')
-        .replace(/\s+(?:movie|film|book|novel)$/i, '')
+        .replace(/^(?:the\s+(?:movie|film|book|novel|company|city|monument|landmark|album|song|painting|artwork|building|game)\s+)/i, '')
+        .replace(/\s+(?:movie|film|book|novel|painting)$/i, '')
         .trim();
       if (anchor.length >= 2) {
         return {
@@ -975,7 +997,12 @@ export function compileQueryToIr(rawQuery: string, intent: ParsedNlIntent, ontol
           semanticQuery: rawQuery.trim(),
           intent: 'factoid',
           anchorEntities: [anchor],
-          factoid: { anchor, relation: spec.relation, answerTypeHint: spec.answerTypeHint },
+          factoid: {
+            anchor,
+            relation: spec.relation,
+            answerTypeHint: spec.answerTypeHint,
+            ...(spec.subjectTypeHint ? { subjectTypeHint: spec.subjectTypeHint } : {}),
+          },
           orLocations: [],
           orQualifierGroups: [],
           multiTargetTypes: [],

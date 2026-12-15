@@ -20,6 +20,7 @@ import {
 } from './lexicon.js';
 import {
   getSubpropertyClosure,
+  lookupOntologyPropertyId,
   type DynamicOntologyIndex,
   type IndexedOntologyType,
   type LiveOntologyGraph,
@@ -448,12 +449,13 @@ export function compileFactoidToGql(opts: {
   readonly factoid: FactoidIrSpec;
   readonly ontology: DynamicOntologyIndex;
   readonly answerType: IndexedOntologyType;
+  readonly liveOntology?: LiveOntologyGraph | null;
   readonly useMultiPropEdge?: boolean;
   readonly limit?: number;
 }): CompiledGqlSearchPlan[] {
   const P = opts.ontology.propIds;
   const nameProp = SYS.Name;
-  const rawEdges: Array<string | null | undefined> = (() => {
+  const seedEdges: Array<string | null | undefined> = (() => {
     switch (opts.factoid.relation) {
       case 'director':
         return [P.director, P.creator];
@@ -468,17 +470,33 @@ export function compileFactoidToGql(opts: {
       case 'location':
         return [P.locatedIn, P.location, P.country, P.headquarters];
       default:
-        return [P.creator, P.director, P.author];
+        return [
+          P.creator,
+          lookupOntologyPropertyId(opts.liveOntology ?? null, 'artist'),
+          P.director,
+          P.author,
+          P.developer,
+        ];
     }
   })();
+  const expandedEdges: string[] = [];
+  for (const raw of seedEdges) {
+    if (!raw) continue;
+    expandedEdges.push(raw);
+    if (opts.liveOntology) {
+      for (const sub of getSubpropertyClosure(opts.liveOntology, raw, 6)) {
+        expandedEdges.push(sub);
+      }
+    }
+  }
+  const maxEdges = opts.useMultiPropEdge ? 6 : 2;
   const edges = [
     ...new Set(
-      rawEdges
-        .filter((x): x is string => Boolean(x))
+      expandedEdges
         .map(escapeIdent)
         .filter(Boolean),
     ),
-  ].slice(0, 2);
+  ].slice(0, maxEdges);
   if (edges.length === 0) return [];
 
   const props = [SYS.Name, SYS.Description, GEO.Image, SECONDARY_COVER_ID, P.wikipediaViews]
@@ -487,6 +505,9 @@ export function compileFactoidToGql(opts: {
     .filter(Boolean);
   const returnCols = ['n AS entityId', ...props.map((p, i) => `n.\`${p}\` AS p${String(i).padStart(2, '0')}`)];
   const anchorTitle = titleCaseName(opts.factoid.anchor);
+  const altAnchor = /^the\s+/i.test(anchorTitle)
+    ? anchorTitle.replace(/^the\s+/i, '').trim()
+    : `The ${anchorTitle}`;
   const limit = Math.max(4, Math.min(16, opts.limit ?? 10));
 
   const mk = (edgeExpr: string): CompiledGqlSearchPlan => {
@@ -496,7 +517,11 @@ export function compileFactoidToGql(opts: {
       params[k] = val;
       return `$${k}`;
     };
-    const pred = buildLocationPredicate('e', nameProp, anchorTitle, bind);
+    const basePred = buildLocationPredicate('e', nameProp, anchorTitle, bind);
+    const pred =
+      altAnchor.length >= 3 && altAnchor.toLowerCase() !== anchorTitle.toLowerCase()
+        ? `(${basePred} OR e.\`${nameProp}\` = ${bind(altAnchor)})`
+        : basePred;
     return {
       kind: 'factoid_hop',
       query: `WITH ONTOLOGY ALIGNMENT MATCH (e)-[:${edgeExpr}]->(n) WHERE ${pred} RETURN DISTINCT ${returnCols.join(', ')} LIMIT ${limit}`,

@@ -7,6 +7,7 @@ import {
   buildLiveOntologyGraphFromSchema,
   CircuitBreaker,
   compileAuthorityScanToGql,
+  compileFactoidToGql,
   compileQueryToIr,
   compileRoleScanToGql,
   compileSearchIntentToGql,
@@ -695,5 +696,60 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
     );
     expect(mmr[0]?.title).toBe('Michael I. Jordan');
     expect(mmr.slice(0, 3).some(x => x.primaryType === 'Country')).toBe(true);
+  });
+
+  test('factoid painting verbs, subproperty multi-edge compilation, and NBA vs American football disambiguation', () => {
+    // 1) "who painted The Starry Night" preserves "The Starry Night" and sets subjectTypeHint: "artwork"
+    const ir = compileQueryToIr(
+      'who painted The Starry Night',
+      parseNaturalLanguageIntent('who painted The Starry Night', ontology),
+      ontology,
+    );
+    expect(ir.intent).toBe('factoid');
+    expect(ir.factoid).toEqual({
+      anchor: 'The Starry Night',
+      relation: 'creator',
+      answerTypeHint: 'Person',
+      subjectTypeHint: 'artwork',
+    });
+
+    const creatorProp = ontology.propIds.creator!;
+    const artistProp = 'bbbb7777bbbb47778777777777777777';
+    const liveGraph = buildLiveOntologyGraphFromSchema({
+      spaceId: '666b6cf365e248329359cb7393cca449',
+      types: [],
+      properties: [
+        { id: creatorProp, name: 'Creator', valueType: 'Reference', targetTypes: [] },
+        { id: artistProp, name: 'Artist', valueType: 'Reference', targetTypes: [] },
+      ],
+      subpropertyEdges: [{ subpropertyId: artistProp, superpropertyId: creatorProp }],
+    });
+    const personType = ontology.typesByPhrase.get('person')?.[0] ?? [...ontology.typesById.values()][0]!;
+    const plans = compileFactoidToGql({
+      factoid: ir.factoid!,
+      ontology,
+      answerType: personType,
+      liveOntology: liveGraph,
+      useMultiPropEdge: true,
+    });
+    expect(plans).toHaveLength(1);
+    expect(plans[0]!.query).toContain(`\`${creatorProp}\``);
+    expect(plans[0]!.query).toContain(`\`${artistProp}\``);
+    expect(Object.values(plans[0]!.params)).toContain('The Starry Night');
+    expect(Object.values(plans[0]!.params)).toContain('Starry Night');
+
+    // 2) "Dallas Cowboys" ("American football team...") conflicts with "NBA teams in Texas" even without acronym "NFL"
+    expect(
+      hasSportLeagueConflict(
+        'NBA teams in Texas',
+        'Dallas Cowboys American football team based in the Dallas–Fort Worth metroplex',
+      ),
+    ).toBe(true);
+    expect(
+      hasSportLeagueConflict(
+        'NBA teams in Texas',
+        'Dallas Mavericks American professional basketball team based in Dallas, Texas',
+      ),
+    ).toBe(false);
   });
 });

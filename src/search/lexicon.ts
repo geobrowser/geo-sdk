@@ -1321,35 +1321,35 @@ export function hasSportLeagueConflict(query: string, candidateText: string): bo
   const isSoccerQ = /\b(?:mls|soccer)\b/.test(ql);
   if (
     isBasketballQ &&
-    /\b(?:baseball|mlb|nfl|hockey|nhl|soccer|mls)\b/.test(candLow) &&
+    /\b(?:baseball|mlb|nfl|american football|football|hockey|nhl|soccer|mls|formula one|f1)\b/.test(candLow) &&
     !/\b(?:basketball|nba|wnba)\b/.test(candLow)
   ) {
     return true;
   }
   if (
     isFootballQ &&
-    /\b(?:baseball|mlb|basketball|nba|hockey|nhl|soccer)\b/.test(candLow) &&
+    /\b(?:baseball|mlb|basketball|nba|wnba|hockey|nhl|soccer|mls|formula one|f1)\b/.test(candLow) &&
     !/\b(?:football|nfl)\b/.test(candLow)
   ) {
     return true;
   }
   if (
     isBaseballQ &&
-    /\b(?:basketball|nba|football|nfl|hockey|nhl|soccer)\b/.test(candLow) &&
+    /\b(?:basketball|nba|wnba|american football|football|nfl|hockey|nhl|soccer|mls|formula one|f1)\b/.test(candLow) &&
     !/\b(?:baseball|mlb)\b/.test(candLow)
   ) {
     return true;
   }
   if (
     isHockeyQ &&
-    /\b(?:baseball|mlb|basketball|nba|football|nfl|soccer)\b/.test(candLow) &&
+    /\b(?:baseball|mlb|basketball|nba|wnba|american football|football|nfl|soccer|mls|formula one|f1)\b/.test(candLow) &&
     !/\b(?:hockey|nhl)\b/.test(candLow)
   ) {
     return true;
   }
   if (
     isSoccerQ &&
-    /\b(?:baseball|mlb|basketball|nba|hockey|nhl)\b/.test(candLow) &&
+    /\b(?:baseball|mlb|basketball|nba|wnba|american football|nfl|hockey|nhl|formula one|f1)\b/.test(candLow) &&
     !/\b(?:soccer|football club|mls)\b/.test(candLow)
   ) {
     return true;
