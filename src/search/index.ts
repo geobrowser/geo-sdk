@@ -203,7 +203,7 @@ export async function queryRelaySemanticSearch(opts: {
         authBreaker.tripAuthOrQuota();
         return [];
       }
-      if (res.status === 400 && opts.mode === 'vector') {
+      if (res.status === 400 && opts.mode === 'vector' && !similarTo) {
         const errBody = await res.text().catch(() => '');
         if (errBody.includes('"embedding"')) {
           embedBreaker.tripAuthOrQuota();
