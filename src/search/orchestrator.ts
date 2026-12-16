@@ -42,6 +42,8 @@ import {
   canonicalTitleKey,
   computeCalibratedStaticPrior,
   computeDbsfNormalizedScores,
+  EXCLUDED_INTERNAL_TYPE_IDS,
+  EXCLUDED_INTERNAL_TYPE_NAMES,
   isSentenceLikeHeadline,
   matchesAnySpace,
 } from './scorer.js';
@@ -317,7 +319,8 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
   const rerankPlan: 'entity_lookup' | 'structured_graph' | 'semantic_discovery' =
     intent.executionPlan === 'exact_lookup' ? 'entity_lookup' : intent.executionPlan;
   const wantServerRerank =
-    rerankPlan === 'semantic_discovery' || intent.qualifierTokens.length > 0 || ir.excludeTerms.length > 0;
+    rerankPlan !== 'entity_lookup' &&
+    (rerankPlan === 'semantic_discovery' || intent.qualifierTokens.length > 0 || ir.excludeTerms.length > 0);
 
   // Wave 1: Unified global `mode: 'hybrid'` on `chi` (BM25 + 2-hop facets + 512d Voyage-4 RaBitQ
   // in 1 RTT; Relay fails open transparently to main cluster if `chi` has 0 vector hits).
@@ -477,8 +480,18 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
   const vecNorm = toNormMap(vecHits, h => h.semanticSimilarity ?? h.score ?? 0);
   const gqlNorm = toNormMap(gqlHits, (_h, i) => 1 / (1 + i * 0.05));
 
+  const isExcludedInternal = (types?: ReadonlyArray<{ readonly id: string; readonly name?: string }>): boolean => {
+    if (!types || types.length === 0) return false;
+    return types.every(
+      t =>
+        (t.id && EXCLUDED_INTERNAL_TYPE_IDS.has(normalizeHexId(t.id))) ||
+        (t.name && EXCLUDED_INTERNAL_TYPE_NAMES.has(t.name.trim().toLowerCase())),
+    );
+  };
+
   const byId = new Map<string, CandidateAccumulator>();
   const absorb = (hit: RelaySemanticHit, source: 'lexical' | 'vector' | 'gql', normScore: number) => {
+    if (isExcludedInternal(hit.types)) return;
     const isHybridBoth = hit.semanticMode === 'hybrid' && hit.matchedLegs === 3;
     const isHybridVecOnly = hit.semanticMode === 'hybrid' && hit.matchedLegs === 2;
     const rerankVal = typeof hit.rerankScore === 'number' && Number.isFinite(hit.rerankScore) ? hit.rerankScore : 0;
@@ -583,11 +596,13 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
 
     // Multi-wave convex fusion + server-side cross-encoder rerank score
     const baseRetrieval =
-      0.46 * cand.lexScore +
-      0.44 * cand.vecScore +
-      0.55 * cand.gqlScore +
-      0.44 * cand.rerankScore +
-      (cand.sources.size >= 2 ? 0.14 : 0);
+      rerankPlan === 'entity_lookup'
+        ? 0.62 * Math.max(cand.lexScore, cand.vecScore) + 0.55 * cand.gqlScore
+        : 0.46 * cand.lexScore +
+          0.44 * cand.vecScore +
+          0.55 * cand.gqlScore +
+          0.44 * cand.rerankScore +
+          (cand.sources.size >= 2 ? 0.14 : 0);
 
     // Strict Type alignment (Ontology subtype closure)
     let typeBonus = 0;
@@ -630,7 +645,8 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
           Math.max(titleOverlap, distinctiveOverlap, descOverlap, cand.vecScore, cand.gqlScore, cand.rerankScore),
       ),
     );
-    const priorBoost = 0.28 * relevanceGate * staticPrior;
+    const priorWeight = exactTitle >= 1.0 && rerankPlan === 'entity_lookup' ? 0.62 : 0.28;
+    const priorBoost = priorWeight * relevanceGate * staticPrior;
 
     // Structural sentence-claim/headline penalty unless query explicitly asks for news/claims
     const headlinePenalty = !allowHeadlines && isSentenceLikeHeadline(cand.name, cand.types) ? -0.55 : 0;
