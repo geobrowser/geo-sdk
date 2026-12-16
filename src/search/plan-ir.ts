@@ -12,6 +12,7 @@ import {
   CONCEPTUAL_NEGATION_EXPANSIONS,
   CONTINENT_DEMONYM_MAP,
   CREATIVE_WORK_TYPE_NAMES,
+  CULINARY_VENUE_BY_NOUN,
   DEMONYM_TO_COUNTRY,
   expandConceptualNegations,
   extractNegatedTerms,
@@ -489,7 +490,9 @@ export function parseNaturalLanguageIntent(rawQuery: string, ontology: DynamicOn
   // 0ms leading/trailing unambiguous geo-abbreviation, known city/country, continent, and
   // origin-demonym extraction ("LA restaurants", "Tokyo ramen", "Paris boutique hotels",
   // "Bestia Los Angeles", "European cities", "Japanese horror films").
-  if (!locationPhrase && qualifierTokens.length >= 1) {
+  // Skip bare place extraction on compare queries ("Tokyo vs Kyoto", "Paris vs London")!
+  const isCompareQuery = /\b(?:vs\.?|versus|compared\s+(?:to|with))\b/i.test(headSegment);
+  if (!locationPhrase && !isCompareQuery && qualifierTokens.length >= 1) {
     const rawHeadWords = headSegment.split(/\s+/).filter(Boolean);
     const firstQ = qualifierTokens[0] ?? '';
     const lastQ = qualifierTokens[qualifierTokens.length - 1] ?? '';
@@ -542,7 +545,7 @@ export function parseNaturalLanguageIntent(rawQuery: string, ontology: DynamicOn
   }
 
   // Leading/trailing known city or country ("Tokyo ramen", "Paris boutique hotels", "Bestia Los Angeles")
-  if (!locationPhrase && qualifierTokens.length >= 1) {
+  if (!locationPhrase && !isCompareQuery && qualifierTokens.length >= 1) {
     const rawHeadWords = headSegment.split(/\s+/).filter(Boolean);
     const hasComma = headSegment.includes(',');
     const NON_TRAIL_HEAD_PREFIXES = new Set([
@@ -620,6 +623,22 @@ export function parseNaturalLanguageIntent(rawQuery: string, ontology: DynamicOn
       }
     }
   }
+  // Culinary-venue inference: ONLY when a geographic `locationPhrase` is present and no explicit
+  // type matched (`"Austin tacos"`, `"Korean barbecue in Los Angeles"`, `"Tokyo ramen"`),
+  // promote recognized dish/drink nouns to `Restaurant` / `Cafe` / `Bar` while keeping the food
+  // token in `qualifierTokens` for relevance scoring.
+  if (matchedTypes.length === 0 && locationPhrase && qualifierTokens.length >= 1) {
+    let venueKey: 'restaurant' | 'cafe' | 'bar' | undefined;
+    for (let i = 0; i < qualifierTokens.length && !venueKey; i++) {
+      const two = i + 1 < qualifierTokens.length ? `${qualifierTokens[i]} ${qualifierTokens[i + 1]}` : '';
+      venueKey = (two ? CULINARY_VENUE_BY_NOUN[two] : undefined) ?? CULINARY_VENUE_BY_NOUN[qualifierTokens[i] ?? ''];
+    }
+    if (venueKey) {
+      const inferred = ontology.typesByPhrase.get(venueKey)?.[0];
+      if (inferred) matchedTypes.push(inferred);
+    }
+  }
+
   // 0ms particle-surname pre-nominal creator extraction ("Van Gogh famous paintings", "Da Vinci paintings",
   // "De Niro movies", "Le Corbusier buildings") — skips Hop-0 RPC stall completely!
   if (

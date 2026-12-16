@@ -165,6 +165,10 @@ export function buildOntologyIndexFromLiveGraph(graph: LiveOntologyGraph): Dynam
     director: lookupOntologyPropertyId(graph, 'director', 'directed by') ?? undefined,
     performer: lookupOntologyPropertyId(graph, 'performer', 'artist', 'band') ?? undefined,
     creator: lookupOntologyPropertyId(graph, 'creator', 'created by') ?? undefined,
+    architect: lookupOntologyPropertyId(graph, 'architect', 'designed by') ?? undefined,
+    designer: lookupOntologyPropertyId(graph, 'designer') ?? undefined,
+    composer: lookupOntologyPropertyId(graph, 'composer') ?? undefined,
+    founder: lookupOntologyPropertyId(graph, 'founder', 'founded by') ?? undefined,
     wikipediaViews: lookupOntologyPropertyId(graph, 'wikipedia views', 'page views', 'views') ?? undefined,
     averageRating: lookupOntologyPropertyId(graph, 'average rating', 'rating') ?? undefined,
     michelinStars: lookupOntologyPropertyId(graph, 'michelin stars') ?? undefined,
@@ -245,6 +249,25 @@ function matchesLocationNeedles(candidateText: string, needles: readonly string[
   }
   return false;
 }
+
+/**
+ * Verifies location against a candidate's structured `In:` facet first so an entity explicitly
+ * located elsewhere (e.g. `"Eat Tokyo"` with `In: Covent Garden, London` or `"Patio San Francisco"`
+ * with `In: Salta, Argentina`) cannot falsely pass via its own title.
+ */
+function matchesCandidateLocation(
+  cand: { readonly name: string; readonly facets?: string; readonly description?: string },
+  needles: readonly string[],
+): boolean {
+  if (needles.length === 0) return false;
+  const inClause = cand.facets ? /(?:^|\|\s*)In:\s*([^|]+)/i.exec(cand.facets)?.[1]?.trim() : undefined;
+  if (inClause) {
+    return matchesLocationNeedles(`${inClause} ${cand.description ?? ''}`, needles);
+  }
+  return matchesLocationNeedles(`${cand.name} ${cand.facets ?? ''} ${cand.description ?? ''}`, needles);
+}
+
+const SPACE_QUERY_RE = /\b(?:space|spaces|workspace|workspaces|community|communities)\b/i;
 
 function matchesAnyNegatedTerm(
   candidateName: string,
@@ -374,6 +397,12 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     const seen = new Set(reconciledTypes.map(t => t.id));
     reconciledTypes = [...reconciledTypes, ...ir.multiTargetTypes.filter(t => !seen.has(t.id))];
   }
+  // Coffee shops and cafes in Geo's graph are commonly typed as either `Cafe` or `Restaurant`
+  // (with `Tags: Coffee Shop`), so include `Restaurant` alongside `Cafe` when only `Cafe` matched.
+  if (reconciledTypes.length === 1 && reconciledTypes[0]?.name.toLowerCase() === 'cafe') {
+    const restType = ontology.typesByPhrase.get('restaurant')?.[0];
+    if (restType) reconciledTypes = [...reconciledTypes, restType];
+  }
   const pushdownTypeIds = expandPushdownTypeIds(liveGraph, reconciledTypes, 24);
   const preferredTypeIds = new Set<string>(reconciledTypes.map(t => t.id));
   for (const tid of pushdownTypeIds) preferredTypeIds.add(tid);
@@ -412,15 +441,37 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
   const canonicalLocPhrase = intent.locationPhrase ? normalizeLocationSync(intent.locationPhrase).canonicalName : '';
   const queryHasCanonicalLoc =
     !canonicalLocPhrase || normalizedQuery.toLowerCase().includes(canonicalLocPhrase.toLowerCase());
+  const isOpenEndedYearRange = Boolean(
+    intent.yearRange && (intent.yearRange.min === 1000 || intent.yearRange.max === 2100),
+  );
+  const cleanTemporalQuery =
+    isOpenEndedYearRange && reconciledTypes[0]
+      ? [
+          intent.yearRange && intent.yearRange.max < 1900 ? 'historic' : '',
+          intent.qualifierPhrase,
+          reconciledTypes[0].name,
+          canonicalLocPhrase,
+          intent.creatorPhrase ?? '',
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .trim()
+      : '';
   const expandedQuery = queryHasCanonicalLoc
     ? ir.excludeTerms.length > 0
       ? ir.semanticQuery
       : normalizedQuery
     : [intent.qualifierPhrase, reconciledTypes[0]?.name ?? '', canonicalLocPhrase].filter(Boolean).join(' ').trim() ||
       normalizedQuery;
-  const hybridQuery = queryHasCanonicalLoc
-    ? ir.semanticQuery.trim() || intent.coreSearchQuery.trim() || normalizedQuery
-    : expandedQuery;
+  const hybridQuery = cleanTemporalQuery
+    ? cleanTemporalQuery
+    : queryHasCanonicalLoc
+      ? ir.semanticQuery.trim() || intent.coreSearchQuery.trim() || normalizedQuery
+      : expandedQuery;
+  const hasConstrainedFilter = Boolean(
+    intent.locationPhrase || intent.creatorPhrase || intent.yearRange || ir.excludeTerms.length > 0,
+  );
+  const waveLimit = hasConstrainedFilter ? Math.max(36, limit * 3) : Math.max(24, limit * 2);
   const hybridPromises: Array<Promise<RelaySemanticHit[]>> = [];
   if (pushdownTypeIds.length > 0) {
     hybridPromises.push(
@@ -431,9 +482,37 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
         ...(isScoped ? { spaceIds: explicitSpaces } : {}),
         typeIds: pushdownTypeIds,
         rerank: wantServerRerank,
-        limit: Math.max(24, limit * 2),
+        limit: waveLimit,
       }),
     );
+    // When both type and structured location/creator/year constraints exist, also launch a fast
+    // parallel `mode: 'vector'` leg (immune to BM25 adjective hijacking like `"boutique"` or
+    // `"before 1800"`) and, for non-origin city/region queries with qualifiers, a clean location
+    // BM25 leg so verified in-city entities always enter the fusion pool.
+    if (hasConstrainedFilter) {
+      hybridPromises.push(
+        queryRelaySemanticSearch({
+          ...commonRelay,
+          query: hybridQuery,
+          mode: 'vector',
+          ...(isScoped ? { spaceIds: explicitSpaces } : {}),
+          typeIds: pushdownTypeIds,
+          limit: 24,
+        }),
+      );
+      if (canonicalLocPhrase && !intent.isOriginLocation && intent.qualifierTokens.length > 0) {
+        hybridPromises.push(
+          queryRelaySemanticSearch({
+            ...commonRelay,
+            query: canonicalLocPhrase,
+            mode: 'bm25',
+            ...(isScoped ? { spaceIds: explicitSpaces } : {}),
+            typeIds: pushdownTypeIds,
+            limit: 24,
+          }),
+        );
+      }
+    }
   }
   // Always include untyped global hybrid so exact entity names or un-colocated subtypes never miss
   hybridPromises.push(
@@ -443,11 +522,12 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
       mode: 'hybrid',
       ...(isScoped ? { spaceIds: explicitSpaces } : {}),
       rerank: wantServerRerank && pushdownTypeIds.length === 0,
-      limit: Math.max(24, limit * 2),
+      limit: waveLimit,
     }),
   );
-  // Untyped entity+location disambiguation (e.g. `"Bestia Los Angeles"`): fire an extra parallel
-  // wave on the distinctive head (`"Bestia"`) so common city tokens never crowd out the target entity.
+  // Untyped entity+location disambiguation (e.g. `"Tartine San Francisco"`): fire parallel hybrid +
+  // typeahead waves on the distinctive head (`"tartine"`) so common city tokens or packaged-food
+  // homonyms never crowd out the target entity.
   if (
     preferredTypeIds.size === 0 &&
     intent.locationPhrase &&
@@ -460,7 +540,16 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
         query: intent.qualifierPhrase,
         mode: 'hybrid',
         ...(isScoped ? { spaceIds: explicitSpaces } : {}),
-        limit: Math.max(16, limit * 2),
+        limit: Math.max(24, limit * 2),
+      }),
+    );
+    hybridPromises.push(
+      queryRelaySemanticSearch({
+        ...commonRelay,
+        query: intent.qualifierPhrase,
+        mode: 'typeahead',
+        ...(isScoped ? { spaceIds: explicitSpaces } : {}),
+        limit: 12,
       }),
     );
   }
@@ -709,6 +798,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
   const queryKey = canonicalTitleKey(normalizedQuery);
   const queryTokens = queryKey.split(' ').filter(t => t.length >= 2);
   const allowHeadlines = NEWS_CLAIM_QUERY_RE.test(normalizedQuery);
+  const allowSpaceEntities = SPACE_QUERY_RE.test(normalizedQuery);
 
   // Location & creator verification needles, plus distinctive entity-name tokens
   // (e.g. `"Bestia"` in `"Bestia Los Angeles"`, excluding location/creator/type/verb tokens so
@@ -806,11 +896,11 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
       typeBonus = matchesType ? 0.38 : cand.types.length > 0 ? -0.55 : -0.18;
     }
 
-    // Location verification across `name + facets + description` (or verified GQL join)
+    // Location verification against structured `In:` facet first (preventing `"Eat Tokyo"` in
+    // London from passing on Tokyo), falling back to full context when no `In:` facet exists.
     let locationBonus = 0;
     if (locationNeedles.length > 0) {
-      const locMatched =
-        cand.sources.has('gql') || matchesLocationNeedles(`${cand.name} ${fullContext}`, locationNeedles);
+      const locMatched = cand.sources.has('gql') || matchesCandidateLocation(cand, locationNeedles);
       cand.matchesLocation = locMatched;
       locationBonus = locMatched ? 0.48 : -0.68;
     }
@@ -886,6 +976,11 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     // Structural sentence-claim/headline penalty unless query explicitly asks for news/claims
     const headlinePenalty = !allowHeadlines && isSentenceLikeHeadline(cand.name, cand.types) ? -0.55 : 0;
 
+    // Demote Geo workspace `Space` entities (e.g. `Paris [Space, Region]`) below real-world
+    // entities (`Paris [Place, Destination]`) unless the query asks for Spaces explicitly.
+    const spaceEntityPenalty =
+      !allowSpaceEntities && cand.types.some(t => t.name.trim().toLowerCase() === 'space') ? -0.65 : 0;
+
     cand.score =
       baseRetrieval +
       0.38 * exactTitle +
@@ -903,7 +998,8 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
       sportConflictPenalty +
       affinityBonus +
       priorBoost +
-      headlinePenalty;
+      headlinePenalty +
+      spaceEntityPenalty;
 
     scored.push(cand);
   }

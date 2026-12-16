@@ -1550,5 +1550,58 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
     });
     expect(seenQueries).toContain('bestia');
     expect(entityLocRes.results[0]?.id).toBe('30000000000040008000000000000002');
+
+    // 6. Compare guard ("Tokyo vs Kyoto"), culinary-venue inference ("Austin tacos"),
+    //    conflicting `In:` facet rejection ("Eat Tokyo" in London), and Space-entity demotion ("Paris")
+    expect(parseNaturalLanguageIntent('Tokyo vs Kyoto', ont).locationPhrase).toBeNull();
+    expect(parseNaturalLanguageIntent('Austin tacos', ont)).toMatchObject({
+      locationPhrase: 'Austin',
+      matchedTypes: [{ name: 'Restaurant' }],
+    });
+    expect(parseNaturalLanguageIntent('Korean barbecue in Los Angeles', ont)).toMatchObject({
+      locationPhrase: 'Los Angeles',
+      matchedTypes: [{ name: 'Restaurant' }],
+    });
+    // Standalone food/dish without location stays untyped (does NOT force Restaurant!)
+    expect(parseNaturalLanguageIntent('Korean barbecue', ont).matchedTypes.length).toBe(0);
+
+    const tokyoEat = await smartSearch({
+      query: 'restaurants in Tokyo',
+      liveGraph: graph,
+      relayToken: 'test-token',
+      fetchImpl: (async () =>
+        new Response(
+          JSON.stringify({
+            results: [
+              {
+                id: '40000000000040008000000000000001',
+                spaceId: diningSpace,
+                spaceIds: [diningSpace],
+                name: 'Eat Tokyo',
+                description: 'Japanese restaurant.',
+                facets: 'In: Covent Garden, London, United Kingdom',
+                typeIds: [restTypeId],
+                typeNames: ['Restaurant'],
+                popularity: 900_000,
+                score: 0.04,
+              },
+              {
+                id: '40000000000040008000000000000002',
+                spaceId: diningSpace,
+                spaceIds: [diningSpace],
+                name: 'Ginza Bairin',
+                description: 'Historic tonkatsu restaurant.',
+                facets: 'In: Ginza, Tokyo, Japan',
+                typeIds: [restTypeId],
+                typeNames: ['Restaurant'],
+                popularity: 200_000,
+                score: 0.025,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )) as typeof fetch,
+    });
+    expect(tokyoEat.results[0]?.name).toBe('Ginza Bairin');
   });
 });

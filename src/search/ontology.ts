@@ -47,6 +47,10 @@ export interface OntologyPropertyMap {
   readonly director: string | null;
   readonly performer: string | null;
   readonly creator: string | null;
+  readonly architect: string | null;
+  readonly designer: string | null;
+  readonly composer: string | null;
+  readonly founder: string | null;
   readonly wikipediaViews: string | null;
   readonly averageRating: string | null;
   readonly michelinStars: string | null;
@@ -317,6 +321,10 @@ export function buildDynamicOntologyIndex(seed: OntologySeed): DynamicOntologyIn
       director: safeNormHex(p.director),
       performer: safeNormHex(p.performer),
       creator: safeNormHex(p.creator),
+      architect: safeNormHex(p.architect),
+      designer: safeNormHex(p.designer),
+      composer: safeNormHex(p.composer),
+      founder: safeNormHex(p.founder),
       wikipediaViews: wikiViewsProp,
       averageRating: safeNormHex(p.averageRating),
       michelinStars: safeNormHex(p.michelinStars),
@@ -356,13 +364,19 @@ export function resolveCreatorEdgeIds(opts: {
     if (opts.creatorVerb === 'written' || /book|novel|article|poem/.test(typeName)) {
       return [P.author, P.authors, P.creator];
     }
+    if (opts.creatorVerb === 'designed' || /building|landmark|architecture/.test(typeName)) {
+      return [P.architect, P.designer, P.creator];
+    }
     if (opts.creatorVerb === 'composed' || /album|song|music/.test(typeName)) {
-      return [P.performer, P.creator];
+      return [P.performer, P.composer, P.creator];
+    }
+    if (/company|organization|startup/.test(typeName)) {
+      return [P.founder, P.creator];
     }
     if (/videogame|boardgame|software|aimodel/.test(typeName)) {
       return [P.developer, P.creator];
     }
-    return [P.creator, P.author, P.authors, P.director, P.performer, P.developer];
+    return [P.creator, P.architect, P.designer, P.founder, P.author, P.authors, P.director, P.performer, P.developer];
   })();
   return [...new Set(candidates.filter((x): x is string => Boolean(x)))];
 }

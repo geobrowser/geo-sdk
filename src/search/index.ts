@@ -238,7 +238,7 @@ export async function queryRelaySemanticSearch(opts: {
           }
           return out;
         })();
-  const perChunkLimit = Math.min(32, Math.max(10, opts.limit ?? 18));
+  const perChunkLimit = Math.min(40, Math.max(10, opts.limit ?? 18));
 
   const runChunk = async (chunkSpaces: string[]): Promise<RelaySemanticHit[]> => {
     if (opts.signal?.aborted) return [];
@@ -300,6 +300,20 @@ export async function queryRelaySemanticSearch(opts: {
         if (res.status === 503) return [];
       } else if (res.status === 503) {
         return [];
+      }
+      if (res.status === 429) {
+        if (!requestSignal.aborted) {
+          await new Promise<void>(resolve => setTimeout(resolve, 250));
+          if (!requestSignal.aborted) {
+            res = await f(`${relayOrigin}/v1/knowledge/search`, {
+              method: 'POST',
+              headers,
+              body: JSON.stringify(body),
+              signal: requestSignal,
+            });
+          }
+        }
+        if (res.status === 429) return [];
       }
       if (res.status === 401 || res.status === 402 || res.status === 403) {
         authBreaker.tripAuthOrQuota();

@@ -573,7 +573,9 @@ export function selectCoherentComparePair<
         t0.length > 0 &&
         t1.length > 0 &&
         t0.some(x => t1.some(y => x === y || isSubtypeOrSame(liveGraph, x, y) || isSubtypeOrSame(liveGraph, y, x)));
-      const pairScore = p0.e.score + p1.e.score + (sharesType ? 180 : 0);
+      const exact0 = normalizePhrase(p0.e.name) === a0 ? 120 : 0;
+      const exact1 = normalizePhrase(p1.e.name) === a1 ? 120 : 0;
+      const pairScore = p0.e.score + p1.e.score + exact0 + exact1 + (sharesType ? 180 : 0);
       if (pairScore > bestPairScore) {
         bestPairScore = pairScore;
         bestPair = [p0.i, p1.i];
