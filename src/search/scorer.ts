@@ -447,7 +447,10 @@ export function computeCalibratedStaticPrior(opts: {
   return { staticPrior, completeness, authorityDampFactor };
 }
 
-const HEADLINE_TYPE_RE = /^(?:claim|news|news\s*article|news\s*story|article|blog\s*post|post)$/i;
+const HEADLINE_TYPE_RE = /^(?:claim|news|news\s*article|news\s*story|article|blog\s*post|post|tweet)$/i;
+const CLAIM_TYPE_ID = 'd6f0506def324d8e9de4976b986e78ec';
+const BREAKING_OR_PROMO_RE = /^(?:breaking\b|just\s+in\b|update\s*:|watch\s*:|try\s+.+\s+on\s+)/i;
+const SOCIAL_EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
 const TITLE_MINOR_WORDS = new Set([
   'a',
   'an',
@@ -499,8 +502,20 @@ export function isSentenceLikeHeadline(
   name: string,
   types?: ReadonlyArray<{ readonly id?: string; readonly name?: string }>,
 ): boolean {
-  if (types?.some(t => HEADLINE_TYPE_RE.test((t.name ?? '').trim()))) return true;
-  const words = name.trim().split(/\s+/).filter(Boolean);
+  if (
+    types?.some(
+      t =>
+        HEADLINE_TYPE_RE.test((t.name ?? '').trim()) || (t.id !== undefined && normalizeHexId(t.id) === CLAIM_TYPE_ID),
+    )
+  ) {
+    return true;
+  }
+  const trimmed = name.trim();
+  const words = trimmed.split(/\s+/).filter(Boolean);
+  if (words.length >= 4 && (BREAKING_OR_PROMO_RE.test(trimmed) || SOCIAL_EMOJI_RE.test(trimmed))) {
+    return true;
+  }
+  if (words.length >= 5 && /!/.test(trimmed)) return true;
   if (words.length < 6) return false;
   let lowercaseContentWords = 0;
   let hasLowercaseFiniteVerb = false;

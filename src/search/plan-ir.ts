@@ -10,10 +10,13 @@
 import { isValidHexId, normalizeHexId } from '../relay/identity.js';
 import {
   CONCEPTUAL_NEGATION_EXPANSIONS,
+  CONTINENT_DEMONYM_MAP,
   CREATIVE_WORK_TYPE_NAMES,
+  DEMONYM_TO_COUNTRY,
   expandConceptualNegations,
   extractNegatedTerms,
   isEditDistanceAtMostOne,
+  lookupKnownPlacePhrase,
   normalizePhrase,
   SURNAME_PARTICLES,
   stemEnglishWord,
@@ -322,18 +325,48 @@ export function parseNaturalLanguageIntent(rawQuery: string, ontology: DynamicOn
             `${headSegment.slice(0, rangeMatch.index)} ${headSegment.slice(rangeMatch.index + rangeMatch[0].length)}`
               .replace(/\s+/g, ' ')
               .trim();
+        } else {
+          const exactYearClause =
+            /\b(?:(?:written|released|published|made|built|created)\s+)?(?:from|in|of|released|published)\s+((?:1[5-9]|20)\d{2})\b/i.exec(
+              headSegment,
+            );
+          if (exactYearClause?.[1]) {
+            const y = Number(exactYearClause[1]);
+            yearRange = { min: y, max: y };
+            headSegment =
+              `${headSegment.slice(0, exactYearClause.index)} ${headSegment.slice(exactYearClause.index + exactYearClause[0].length)}`
+                .replace(/\s+/g, ' ')
+                .trim();
+          } else if (
+            /\b(?:films|movies|books|novels|albums|songs|games|shows|series|buildings|restaurants|hotels)\b/i.test(
+              headSegment,
+            )
+          ) {
+            const bareYear = /(?:^|\s)((?:19|20)\d{2})(?=\s|$)/i.exec(headSegment);
+            if (bareYear?.[1]) {
+              const y = Number(bareYear[1]);
+              yearRange = { min: y, max: y };
+              headSegment =
+                `${headSegment.slice(0, bareYear.index)} ${headSegment.slice(bareYear.index + bareYear[0].length)}`
+                  .replace(/\s+/g, ' ')
+                  .trim();
+            }
+          }
         }
       }
     }
   }
 
   const creatorMatch =
-    /\b(?:(directed|written|designed|composed|painted|created|produced)\s+by|by)\s+([\p{L}\p{N}][\p{L}\p{N}\s.'-]{1,48})$/iu.exec(
+    /\b(?:(directed|written|designed|composed|painted|created|produced|founded)\s+by|by)\s+([\p{L}\p{N}][\p{L}\p{N}\s.'-]{1,48})$/iu.exec(
       headSegment,
     );
   if (creatorMatch?.[2]) {
     const rawVerb = creatorMatch[1]?.toLowerCase();
-    creatorVerb = ((rawVerb === 'produced' ? 'composed' : rawVerb) as CreatorVerb | undefined) ?? null;
+    creatorVerb =
+      ((rawVerb === 'produced' ? 'composed' : rawVerb === 'founded' ? 'created' : rawVerb) as
+        | CreatorVerb
+        | undefined) ?? null;
     creatorPhrase = creatorMatch[2].trim().replace(/[?!.,]+$/, '');
     headSegment = headSegment.slice(0, creatorMatch.index).trim();
   }
@@ -453,9 +486,9 @@ export function parseNaturalLanguageIntent(rawQuery: string, ontology: DynamicOn
     if (w.length < 2 || SUPERLATIVE_AND_FILLER_WORDS.has(w)) continue;
     qualifierTokens.push(w);
   }
-  // 0ms leading/trailing unambiguous geo-abbreviation extraction ("LA restaurants", "NYC sushi",
-  // "SF coffee shops", "Vegas hotels", "restaurants LA"). Guards `"la"`/`"us"` so mixed-case
-  // titles like `"La La Land"` or `"La Traviata"` stay untouched unless a type matched or uppercase.
+  // 0ms leading/trailing unambiguous geo-abbreviation, known city/country, continent, and
+  // origin-demonym extraction ("LA restaurants", "Tokyo ramen", "Paris boutique hotels",
+  // "Bestia Los Angeles", "European cities", "Japanese horror films").
   if (!locationPhrase && qualifierTokens.length >= 1) {
     const rawHeadWords = headSegment.split(/\s+/).filter(Boolean);
     const firstQ = qualifierTokens[0] ?? '';
@@ -482,6 +515,111 @@ export function parseNaturalLanguageIntent(rawQuery: string, ontology: DynamicOn
       qualifierTokens.pop();
     }
   }
+
+  // Continent demonym ("European cities") & non-cuisine origin demonym ("Japanese horror films")
+  if (!locationPhrase && matchedTypes.length > 0 && qualifierTokens.length >= 1) {
+    const first2 = qualifierTokens.length >= 2 ? `${qualifierTokens[0]} ${qualifierTokens[1]}` : '';
+    const cont2 = first2 ? CONTINENT_DEMONYM_MAP[first2] : undefined;
+    const cont1 = CONTINENT_DEMONYM_MAP[qualifierTokens[0] ?? ''];
+    if (cont2) {
+      locationPhrase = cont2;
+      qualifierTokens.splice(0, 2);
+    } else if (cont1) {
+      locationPhrase = cont1;
+      qualifierTokens.shift();
+    } else {
+      const firstTypeLow = matchedTypes[0]?.name.toLowerCase() ?? '';
+      const isCulinaryType =
+        /^(?:restaurant|cafe|bar|recipe|dish|food|beverage|drink|bakery|pizzeria|steakhouse|winery|brewery)$/.test(
+          firstTypeLow,
+        );
+      const originCountry = !isCulinaryType ? DEMONYM_TO_COUNTRY[qualifierTokens[0] ?? ''] : undefined;
+      if (originCountry) {
+        locationPhrase = titleCaseName(originCountry);
+        isOriginLocation = true;
+      }
+    }
+  }
+
+  // Leading/trailing known city or country ("Tokyo ramen", "Paris boutique hotels", "Bestia Los Angeles")
+  if (!locationPhrase && qualifierTokens.length >= 1) {
+    const rawHeadWords = headSegment.split(/\s+/).filter(Boolean);
+    const hasComma = headSegment.includes(',');
+    const NON_TRAIL_HEAD_PREFIXES = new Set([
+      'fc',
+      'ac',
+      'sc',
+      'real',
+      'inter',
+      'atletico',
+      'dinamo',
+      'dynamo',
+      'sporting',
+      'olympique',
+      'saint',
+      'st',
+      'air',
+      'miss',
+      'prince',
+      'king',
+      'queen',
+      'duke',
+      'radio',
+      'tv',
+      'new',
+      'north',
+      'south',
+      'east',
+      'west',
+      'of',
+      'in',
+      'de',
+      'la',
+      'le',
+      'da',
+      'del',
+      'the',
+      'and',
+    ]);
+    // 1. Try leading known place (3 -> 2 -> 1 words)
+    let matchedPlace = false;
+    for (let span = Math.min(3, qualifierTokens.length); span >= 1; span--) {
+      if (matchedTypes.length === 0 && qualifierTokens.length <= span) continue;
+      const cand = qualifierTokens.slice(0, span).join(' ');
+      const resolved = lookupKnownPlacePhrase(cand);
+      if (!resolved) continue;
+      if (matchedTypes.length === 0) {
+        // Untyped leading city: only extract when the following token is lowercase ("Tokyo ramen",
+        // "Austin tacos"), NEVER breaking proper-noun titles ("New York Times", "Chicago Bulls")!
+        const nextRawWord = rawHeadWords[span] ?? '';
+        if (hasComma || !nextRawWord || /^[A-Z]/.test(nextRawWord)) continue;
+      }
+      locationPhrase = resolved;
+      qualifierTokens.splice(0, span);
+      matchedPlace = true;
+      break;
+    }
+    // 2. Try trailing known place (3 -> 2 -> 1 words)
+    if (!matchedPlace && (!hasComma || matchedTypes.length > 0)) {
+      for (let span = Math.min(3, qualifierTokens.length); span >= 1; span--) {
+        if (matchedTypes.length === 0 && qualifierTokens.length <= span) continue;
+        const start = qualifierTokens.length - span;
+        const cand = qualifierTokens.slice(start).join(' ');
+        const resolved = lookupKnownPlacePhrase(cand);
+        if (!resolved) continue;
+        if (matchedTypes.length === 0) {
+          const prevRawWord = rawHeadWords[rawHeadWords.length - span - 1]?.toLowerCase() ?? '';
+          const firstRawWord = rawHeadWords[0]?.toLowerCase() ?? '';
+          if (NON_TRAIL_HEAD_PREFIXES.has(prevRawWord) || NON_TRAIL_HEAD_PREFIXES.has(firstRawWord)) {
+            continue;
+          }
+        }
+        locationPhrase = resolved;
+        qualifierTokens.splice(start, span);
+        break;
+      }
+    }
+  }
   // 0ms particle-surname pre-nominal creator extraction ("Van Gogh famous paintings", "Da Vinci paintings",
   // "De Niro movies", "Le Corbusier buildings") — skips Hop-0 RPC stall completely!
   if (
@@ -496,9 +634,15 @@ export function parseNaturalLanguageIntent(rawQuery: string, ontology: DynamicOn
     qualifierTokens.length = 0;
   }
   const qualifierPhrase = qualifierTokens.join(' ');
-  const decadeCore = yearRange && yearRange.max - yearRange.min === 9 ? `${yearRange.min}s` : '';
+  const yearCore = yearRange
+    ? yearRange.max - yearRange.min === 9
+      ? `${yearRange.min}s`
+      : yearRange.min === yearRange.max
+        ? `${yearRange.min}`
+        : ''
+    : '';
   const coreSearchQuery =
-    [qualifierPhrase, similaritySeed ?? '', decadeCore, locationPhrase ?? '', creatorPhrase ?? '']
+    [qualifierPhrase, similaritySeed ?? '', yearCore, locationPhrase ?? '', creatorPhrase ?? '']
       .filter(Boolean)
       .join(' ')
       .trim() || trimmed;

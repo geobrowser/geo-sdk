@@ -1336,4 +1336,219 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
     expect(parisSmart.waves.reranked).toBe(true);
     expect(parisSmart.results[0]?.name).toBe('Hotel Costes');
   });
+
+  test('generalized NL coverage: leading/trailing places, demonyms, exact year, hard negation, year separation & entity+loc', async () => {
+    const cityTypeId = '77777777777747778777777777777777';
+    const restTypeId = '11111111111141118111111111111111';
+    const filmTypeId = '22222222222242228222222222222222';
+    const hotelTypeId = '33333333333343338333333333333333';
+    const placesSpace = '84a679ce188f061ac9a92380bac2bab5';
+    const diningSpace = '188e877b939f4e0aa7b3575ff8e7235d';
+    const filmSpace = 'dd18e3f62b4e4ba19bd038b7ef80bf0a';
+
+    const graph = buildLiveOntologyGraph({
+      types: [
+        { id: cityTypeId, name: 'City', spaceIds: [placesSpace] },
+        { id: restTypeId, name: 'Restaurant', spaceIds: [diningSpace] },
+        { id: filmTypeId, name: 'Film', spaceIds: [filmSpace] },
+        { id: hotelTypeId, name: 'Hotel', spaceIds: [placesSpace] },
+      ],
+      subtypeEdges: [],
+      properties: [],
+    });
+    const ont = buildOntologyIndexFromLiveGraph(graph);
+
+    // 1. Leading/trailing known places, proper-noun guards, demonyms, continents, and exact year
+    expect(parseNaturalLanguageIntent('Tokyo ramen', ont).locationPhrase).toBe('Tokyo');
+    expect(parseNaturalLanguageIntent('Paris boutique hotels', ont).locationPhrase).toBe('Paris');
+    expect(parseNaturalLanguageIntent('Bestia Los Angeles', ont).locationPhrase).toBe('Los Angeles');
+    expect(parseNaturalLanguageIntent('New York Times', ont).locationPhrase).toBeNull();
+    expect(parseNaturalLanguageIntent('Chicago Bulls', ont).locationPhrase).toBeNull();
+    expect(parseNaturalLanguageIntent('Paris, Texas', ont).locationPhrase).toBeNull();
+    expect(parseNaturalLanguageIntent('AC Milan', ont).locationPhrase).toBeNull();
+    expect(parseNaturalLanguageIntent('La La Land', ont).locationPhrase).toBeNull();
+    expect(parseNaturalLanguageIntent('European cities', ont).locationPhrase).toBe('Europe');
+    expect(parseNaturalLanguageIntent('Japanese horror films', ont)).toMatchObject({
+      locationPhrase: 'Japan',
+      isOriginLocation: true,
+    });
+    // Culinary demonyms stay cuisine modifiers rather than country locations!
+    expect(parseNaturalLanguageIntent('French restaurants', ont).locationPhrase).toBeNull();
+    expect(parseNaturalLanguageIntent('films from 1994', ont).yearRange).toEqual({ min: 1994, max: 1994 });
+    expect(parseNaturalLanguageIntent('1994 films', ont).yearRange).toEqual({ min: 1994, max: 1994 });
+
+    // 2. Breaking news / emoji / Geo Claim type ID damping
+    expect(isSentenceLikeHeadline('BREAKING 🔥: OpenAI is rolling out a new update')).toBe(true);
+    expect(isSentenceLikeHeadline('Short Claim', [{ id: 'd6f0506def324d8e9de4976b986e78ec', name: 'Statement' }])).toBe(
+      true,
+    );
+
+    // 3. Hard negation filtering ("action movies without superheroes")
+    const noHeroRes = await smartSearch({
+      query: 'action movies without superheroes',
+      liveGraph: graph,
+      relayToken: 'test-token',
+      fetchImpl: (async () =>
+        new Response(
+          JSON.stringify({
+            results: [
+              {
+                id: '10000000000040008000000000000001',
+                spaceId: filmSpace,
+                spaceIds: [filmSpace],
+                name: 'The Avengers',
+                description: 'Marvel superhero action film.',
+                typeIds: [filmTypeId],
+                typeNames: ['Film'],
+                popularity: 90_000_000,
+                score: 0.04,
+              },
+              {
+                id: '10000000000040008000000000000002',
+                spaceId: filmSpace,
+                spaceIds: [filmSpace],
+                name: 'Mad Max: Fury Road',
+                description: 'Post-apocalyptic action film directed by George Miller.',
+                facets: 'Year: 2015 | Tags: Action',
+                typeIds: [filmTypeId],
+                typeNames: ['Film'],
+                popularity: 12_000_000,
+                score: 0.025,
+              },
+              {
+                id: '10000000000040008000000000000003',
+                spaceId: filmSpace,
+                spaceIds: [filmSpace],
+                name: 'Die Hard',
+                description: 'Classic action thriller in a Los Angeles skyscraper.',
+                facets: 'Year: 1988 | Tags: Action',
+                typeIds: [filmTypeId],
+                typeNames: ['Film'],
+                popularity: 10_000_000,
+                score: 0.024,
+              },
+              {
+                id: '10000000000040008000000000000004',
+                spaceId: filmSpace,
+                spaceIds: [filmSpace],
+                name: 'John Wick',
+                description: 'Neo-noir action thriller.',
+                facets: 'Year: 2014 | Tags: Action',
+                typeIds: [filmTypeId],
+                typeNames: ['Film'],
+                popularity: 9_000_000,
+                score: 0.023,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )) as typeof fetch,
+    });
+    expect(noHeroRes.results.slice(0, 3).map(r => r.name)).not.toContain('The Avengers');
+
+    // 4. Deterministic temporal / year-range separation using `Year: YYYY` facets
+    const yearRes = await smartSearch({
+      query: 'films from 1994',
+      liveGraph: graph,
+      relayToken: 'test-token',
+      fetchImpl: (async () =>
+        new Response(
+          JSON.stringify({
+            results: [
+              {
+                id: '20000000000040008000000000000001',
+                spaceId: filmSpace,
+                spaceIds: [filmSpace],
+                name: 'Oppenheimer',
+                description: 'Biographical thriller film.',
+                facets: 'By: Christopher Nolan | Year: 2023',
+                typeIds: [filmTypeId],
+                typeNames: ['Film'],
+                popularity: 80_000_000,
+                score: 0.035,
+              },
+              {
+                id: '20000000000040008000000000000002',
+                spaceId: filmSpace,
+                spaceIds: [filmSpace],
+                name: 'Pulp Fiction',
+                description: 'Crime film.',
+                facets: 'By: Quentin Tarantino | Year: 1994',
+                typeIds: [filmTypeId],
+                typeNames: ['Film'],
+                popularity: 20_000_000,
+                score: 0.025,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )) as typeof fetch,
+    });
+    expect(yearRes.results[0]?.name).toBe('Pulp Fiction');
+
+    // 5. Untyped entity+location disambiguation ("Bestia Los Angeles")
+    const seenQueries: string[] = [];
+    const entityLocRes = await smartSearch({
+      query: 'Bestia Los Angeles',
+      liveGraph: graph,
+      relayToken: 'test-token',
+      fetchImpl: (async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        if (typeof body.query === 'string') seenQueries.push(body.query);
+        if (body.query === 'bestia') {
+          return new Response(
+            JSON.stringify({
+              results: [
+                {
+                  id: '30000000000040008000000000000001',
+                  spaceId: filmSpace,
+                  spaceIds: [filmSpace],
+                  name: 'Bestia',
+                  description: 'Chilean animated short film.',
+                  facets: 'In: Chile | Year: 2021',
+                  typeIds: [filmTypeId],
+                  typeNames: ['Film'],
+                  popularity: 500_000,
+                  score: 0.035,
+                },
+                {
+                  id: '30000000000040008000000000000002',
+                  spaceId: diningSpace,
+                  spaceIds: [diningSpace],
+                  name: 'Bestia',
+                  description: 'Italian restaurant in the Arts District.',
+                  facets: 'In: Los Angeles, California | Tags: Italian',
+                  typeIds: [restTypeId],
+                  typeNames: ['Restaurant'],
+                  popularity: 120_000,
+                  score: 0.028,
+                },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                id: '30000000000040008000000000000003',
+                spaceId: placesSpace,
+                spaceIds: [placesSpace],
+                name: 'Los Angeles',
+                description: 'Major city in California.',
+                typeIds: [cityTypeId],
+                typeNames: ['City'],
+                popularity: 50_000_000,
+                score: 0.04,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }) as typeof fetch,
+    });
+    expect(seenQueries).toContain('bestia');
+    expect(entityLocRes.results[0]?.id).toBe('30000000000040008000000000000002');
+  });
 });
