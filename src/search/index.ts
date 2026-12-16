@@ -253,9 +253,13 @@ export async function queryRelaySemanticSearch(opts: {
       ...(opts.nameOnly ? { nameOnly: true } : {}),
       ...(opts.rerank ? { rerank: true } : {}),
       ...(opts.mode === 'hybrid'
-        ? { prefix: true, fuzzy: true, tiePrior: true }
+        ? {
+            prefix: !/\s/.test(query),
+            fuzzy: false,
+            tiePrior: true,
+          }
         : opts.mode === 'bm25'
-          ? { prefix: true, fuzzy: false, tiePrior: true }
+          ? { prefix: !/\s/.test(query), fuzzy: false, tiePrior: true }
           : opts.mode === 'typeahead'
             ? { tiePrior: true }
             : {}),
