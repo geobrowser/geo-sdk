@@ -505,7 +505,8 @@ export function isSentenceLikeHeadline(
   if (
     types?.some(
       t =>
-        HEADLINE_TYPE_RE.test((t.name ?? '').trim()) || (t.id !== undefined && normalizeHexId(t.id) === CLAIM_TYPE_ID),
+        HEADLINE_TYPE_RE.test((t.name ?? '').trim()) ||
+        (t.id !== undefined && isValidHexId(t.id) && normalizeHexId(t.id) === CLAIM_TYPE_ID),
     )
   ) {
     return true;

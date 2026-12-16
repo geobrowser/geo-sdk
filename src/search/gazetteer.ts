@@ -488,6 +488,11 @@ export function refineIntentWithLiveDictionaries(opts: {
     null;
   let changed = false;
 
+  if (locationPhrase && placeEntries.length > 0) {
+    const hit = resolvePlaceFromCacheSync(locationPhrase, placeEntries, 8);
+    if (hit && hit.canonicalName) preResolvedLocation = hit;
+  }
+
   const hasGeoVenueType = matchedTypes.some(t => GEO_VENUE_TYPE_NAMES.has(t.name.toLowerCase()));
 
   if (!locationPhrase && hasGeoVenueType && qualifierTokens.length > 0) {
