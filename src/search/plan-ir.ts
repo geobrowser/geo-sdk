@@ -503,6 +503,9 @@ export function parseNaturalLanguageIntent(rawQuery: string, ontology: DynamicOn
       const expanded = UNAMBIGUOUS_GEO_ABBR[tok];
       if (!expanded) return undefined;
       if (tok === 'la') {
+        if (/\b(?:a|de|en|el|chateau|château)\s+la\b/i.test(headSegment) || /\bla\s+la\b/i.test(headSegment)) {
+          return undefined;
+        }
         if (matchedTypes.length === 0 && !isEdgeUpper) return undefined;
         if (qualifierTokens.length >= 2 && qualifierTokens.every(q => q === 'la')) return undefined;
       }
