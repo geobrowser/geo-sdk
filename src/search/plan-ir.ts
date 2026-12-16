@@ -66,6 +66,8 @@ export interface CreatorConstraintIr {
   readonly nationality?: string;
 }
 
+export type SearchSortIntent = 'newest' | 'classic' | 'underrated';
+
 export interface ParsedNlIntent {
   readonly rawQuery: string;
   readonly matchedTypes: readonly IndexedOntologyType[];
@@ -76,6 +78,7 @@ export interface ParsedNlIntent {
   readonly creatorVerb: CreatorVerb | null;
   readonly similaritySeed: string | null;
   readonly yearRange: { readonly min: number; readonly max: number } | null;
+  readonly sortIntent?: SearchSortIntent | null;
   readonly qualifierTokens: readonly string[];
   readonly qualifierPhrase: string;
   readonly wantsAuthoritySort: boolean;
@@ -652,19 +655,73 @@ export function parseNaturalLanguageIntent(rawQuery: string, ontology: DynamicOn
     creatorPhrase = titleCaseName(qualifierTokens.join(' '));
     qualifierTokens.length = 0;
   }
+  // Implicit temporal / sort-objective intent ("new books", "recent sci-fi movies",
+  // "latest AI models", "classic books", "underrated films") — strip recency/sort words
+  // from literal title qualifiers so "new books" never searches for "New" in book titles!
+  const RECENCY_TOKENS = new Set(['new', 'newest', 'recent', 'latest', 'current', 'upcoming']);
+  const CLASSIC_TOKENS = new Set(['classic', 'vintage', 'retro', 'seminal']);
+  const UNDERRATED_TOKENS = new Set(['underrated', 'obscure']);
+  const NEW_PROPER_SECOND = new Set([
+    'york',
+    'orleans',
+    'zealand',
+    'jersey',
+    'mexico',
+    'delhi',
+    'haven',
+    'england',
+    'wave',
+    'age',
+    'testament',
+    'brunswick',
+    'hampshire',
+    'caledonia',
+    'guinea',
+  ]);
+  let sortIntent: SearchSortIntent | null = null;
+  if (matchedTypes.length > 0 && qualifierTokens.length > 0) {
+    const keepQuals: string[] = [];
+    for (let i = 0; i < qualifierTokens.length; i++) {
+      const tok = qualifierTokens[i]!;
+      const next = qualifierTokens[i + 1] ?? '';
+      if (RECENCY_TOKENS.has(tok) && !(tok === 'new' && NEW_PROPER_SECOND.has(next))) {
+        sortIntent = 'newest';
+        continue;
+      }
+      if (CLASSIC_TOKENS.has(tok)) {
+        if (!sortIntent) sortIntent = 'classic';
+        continue;
+      }
+      if (UNDERRATED_TOKENS.has(tok)) {
+        if (!sortIntent) sortIntent = 'underrated';
+        continue;
+      }
+      keepQuals.push(tok);
+    }
+    if (sortIntent) {
+      qualifierTokens.length = 0;
+      qualifierTokens.push(...keepQuals);
+      if (sortIntent === 'newest' && !yearRange) {
+        const nowYear = new Date().getUTCFullYear();
+        yearRange = { min: nowYear - 3, max: nowYear + 1 };
+      }
+    }
+  }
+
   const qualifierPhrase = qualifierTokens.join(' ');
-  const yearCore = yearRange
-    ? yearRange.max - yearRange.min === 9
-      ? `${yearRange.min}s`
-      : yearRange.min === yearRange.max
-        ? `${yearRange.min}`
-        : ''
-    : '';
+  const yearCore =
+    yearRange && sortIntent !== 'newest'
+      ? yearRange.max - yearRange.min === 9
+        ? `${yearRange.min}s`
+        : yearRange.min === yearRange.max
+          ? `${yearRange.min}`
+          : ''
+      : '';
   const coreSearchQuery =
     [qualifierPhrase, similaritySeed ?? '', yearCore, locationPhrase ?? '', creatorPhrase ?? '']
       .filter(Boolean)
       .join(' ')
-      .trim() || trimmed;
+      .trim() || (sortIntent && matchedTypes[0] ? matchedTypes[0].name : trimmed);
 
   const isNaturalLanguage = Boolean(
     matchedTypes.length > 0 ||
@@ -672,6 +729,7 @@ export function parseNaturalLanguageIntent(rawQuery: string, ontology: DynamicOn
       creatorPhrase ||
       similaritySeed ||
       yearRange ||
+      sortIntent ||
       (rawWords.length >= 2 && NATURAL_LANGUAGE_TRIGGER_RE.test(lower)),
   );
 
@@ -692,6 +750,7 @@ export function parseNaturalLanguageIntent(rawQuery: string, ontology: DynamicOn
     creatorVerb,
     similaritySeed,
     yearRange,
+    sortIntent,
     qualifierTokens,
     qualifierPhrase,
     wantsAuthoritySort: wantsAuthoritySort || Boolean(matchedTypes.length > 0 && (locationPhrase || creatorPhrase)),

@@ -18,6 +18,7 @@ import { queryRelaySemanticSearch, type RelaySemanticHit } from './index.js';
 import {
   CONTINENT_MEMBER_COUNTRIES,
   COUNTRY_TO_DEMONYM,
+  compactAlphaNumKey,
   expandLocationAdminVariants,
   expandPlaceSpellingVariants,
   expandQualifierMorphology,
@@ -269,6 +270,12 @@ function matchesCandidateLocation(
 }
 
 const SPACE_QUERY_RE = /\b(?:space|spaces|workspace|workspaces|community|communities)\b/i;
+const LIST_META_QUERY_RE =
+  /\b(?:list|lists|discography|filmography|bibliography|videography|chronological|timeline|albums)\b/i;
+const META_LIST_TITLE_RE =
+  /(?:^list of\b|\bin chronological order\b|\bdiscography\b|\bfilmography\b|\bbibliography\b|\bvideography\b)/i;
+const WIKIMEDIA_STUB_DESC_RE = /^wikimedia\s+(?:list|disambiguation|category|template)/i;
+const SYSTEM_SPACE_DESC_RE = /^system entity for space\b/i;
 const CAFE_FALLBACK_CUE_RE =
   /\b(?:coffee|caf[eé]s?|espresso|roaster(?:y|ies)?|bakery|tea\s*house|matcha|pastry|latte|bistro)\b/i;
 const SUBJECTIVE_RERANK_CUE_RE =
@@ -293,6 +300,23 @@ function matchesAnyNegatedTerm(
     if (new RegExp(`\\b${escapeRegExp(t)}\\b`, 'i').test(hay)) return true;
   }
   return false;
+}
+
+function extractCandidateYear(
+  facets: string | undefined,
+  name: string,
+  description: string | undefined,
+): number | null {
+  if (facets) {
+    const structured = /\bYear:\s*((?:1\d|20)\d{2})\b/i.exec(facets);
+    if (structured?.[1]) return Number(structured[1]);
+  }
+  const text = `${name} ${description ?? ''}`;
+  const matches = text.match(/\b(?:1[5-9]|20)\d{2}\b/g);
+  if (!matches || matches.length === 0) return null;
+  const years = matches.map(Number).filter(y => y >= 1500 && y <= 2099);
+  if (years.length === 0) return null;
+  return Math.max(...years);
 }
 
 function evaluateYearMatch(
@@ -482,11 +506,22 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
       : normalizedQuery
     : [intent.qualifierPhrase, reconciledTypes[0]?.name ?? '', canonicalLocPhrase].filter(Boolean).join(' ').trim() ||
       normalizedQuery;
+  // When `pushdownTypeIds` already enforces the Ontology type on the server (e.g. `typeIds: [Restaurant]`),
+  // strip the redundant type noun from the typed BM25/hybrid query when a location/creator/qualifier
+  // exists so generic titles like `"Restaurants"` or `"Tokyo Restaurant"` don't hijack BM25 over
+  // genuine in-city entities (`"Lilia"`, `"Lucali"`, `"Sukiyabashi Jiro"`).
+  const typedConstraintQuery =
+    pushdownTypeIds.length > 0 &&
+    (Boolean(canonicalLocPhrase) || Boolean(intent.creatorPhrase) || intent.qualifierTokens.length > 0)
+      ? [intent.qualifierPhrase, canonicalLocPhrase, intent.creatorPhrase ?? ''].filter(Boolean).join(' ').trim()
+      : '';
   const hybridQuery = cleanTemporalQuery
     ? cleanTemporalQuery
-    : queryHasCanonicalLoc
-      ? ir.semanticQuery.trim() || intent.coreSearchQuery.trim() || normalizedQuery
-      : expandedQuery;
+    : typedConstraintQuery
+      ? typedConstraintQuery
+      : queryHasCanonicalLoc
+        ? ir.semanticQuery.trim() || intent.coreSearchQuery.trim() || normalizedQuery
+        : expandedQuery;
   const hasConstrainedFilter = Boolean(
     intent.locationPhrase || intent.creatorPhrase || intent.yearRange || ir.excludeTerms.length > 0,
   );
@@ -504,6 +539,20 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
         limit: waveLimit,
       }),
     );
+    // Dedicated location-facet BM25 recall leg whenever a target location + type are present so
+    // `In: <City>` / `In: <Borough>` entities surface reliably even without literal title overlap.
+    if (canonicalLocPhrase && !intent.isOriginLocation) {
+      hybridPromises.push(
+        queryRelaySemanticSearch({
+          ...commonRelay,
+          query: canonicalLocPhrase,
+          mode: 'bm25',
+          ...(isScoped ? { spaceIds: explicitSpaces } : {}),
+          typeIds: pushdownTypeIds,
+          limit: 24,
+        }),
+      );
+    }
     // When both type and structured location/creator/year/similarity constraints exist, also launch
     // a fast parallel `mode: 'vector'` leg ONLY when qualifier/similarity/open-year terms could
     // cause BM25 adjective hijacking (`"boutique hotels in Paris"`, `"architecture built before 1800"`).
@@ -524,18 +573,6 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
           limit: intent.similaritySeed ? 32 : 24,
         }),
       );
-      if (canonicalLocPhrase && !intent.isOriginLocation && intent.qualifierTokens.length > 0) {
-        hybridPromises.push(
-          queryRelaySemanticSearch({
-            ...commonRelay,
-            query: canonicalLocPhrase,
-            mode: 'bm25',
-            ...(isScoped ? { spaceIds: explicitSpaces } : {}),
-            typeIds: pushdownTypeIds,
-            limit: 24,
-          }),
-        );
-      }
     }
   }
   // Skip redundant untyped hybrid wave when a crisp typed structural query (`pushdownTypeIds > 0`)
@@ -632,9 +669,9 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
   // Wave 2: Empty when unified `chi` hybrid handles both BM25 + Voyage-4 vectors in 1 RTT
   const vectorPromise: Promise<RelaySemanticHit[]> = Promise.resolve([]);
 
-  // Wave 3: Parameterized single-edge ISO GQL when structured location/creator slots exist
+  // Wave 3: Parameterized single-edge ISO GQL when structured location/creator/year slots exist
   const gqlPromise: Promise<RelaySemanticHit[]> = (async () => {
-    if (!reconciledTypes[0] || (!intent.locationPhrase && !intent.creatorPhrase) || !liveGraph) {
+    if (!reconciledTypes[0] || (!intent.locationPhrase && !intent.creatorPhrase && !intent.yearRange) || !liveGraph) {
       return [];
     }
     const targetType = reconciledTypes[0];
@@ -643,14 +680,18 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
       targetType,
       ontology,
     });
+    const pubDateProp = ontology.propIds.publicationDate;
+    const yearProp = ontology.propIds.year;
     const plans = compileSearchIntentToGql({
       intent,
       ontology,
       targetType,
-      projectedProps: [SYS.Name, SYS.Description].filter(Boolean),
+      projectedProps: [SYS.Name, SYS.Description, ...(intent.yearRange ? [pubDateProp, yearProp] : [])].filter(
+        (x): x is string => Boolean(x),
+      ),
       creatorProps,
       liveGraph,
-      limit: Math.max(20, limit * 2),
+      limit: Math.max(24, limit * 2),
     });
     if (plans.length === 0) return [];
     // Include target domain Spaces (top 4) plus Places (for location joins) and People (for creator joins)
@@ -670,15 +711,24 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
         if (sid) joinTargetSpaces.push(sid);
       }
     }
-    const gqlSpaces = [
-      ...new Set([...(isScoped ? explicitSpaces : routedTypeSpaces).slice(0, 4), ...joinTargetSpaces]),
-    ].slice(0, 6);
+    // For pure temporal/typed scans (`!location && !creator`), scope strictly to the type's primary
+    // owning Space (`Books`, `Film`, etc.) so incidental Spaces without a value-indexed date/year
+    // property (e.g. `Family`/`Parenting`) never cause cross-shard `PropertyNotIndexed` refusals.
+    const isPureTemporalScan = !intent.locationPhrase && !intent.creatorPhrase && Boolean(intent.yearRange);
+    const primaryOwnerSpaces =
+      targetType.primarySpaceIds.length > 0 ? targetType.primarySpaceIds.slice(0, 1) : routedTypeSpaces.slice(0, 1);
+    const gqlSpaces = isPureTemporalScan
+      ? [...new Set(isScoped ? explicitSpaces : primaryOwnerSpaces)]
+      : [...new Set([...(isScoped ? explicitSpaces : routedTypeSpaces).slice(0, 4), ...joinTargetSpaces])].slice(0, 6);
     if (gqlSpaces.length === 0) return [];
 
     const readCellText = (cell: SearchWireRawCell | undefined): string => {
       if (!cell) return '';
-      if ((cell.type === 'scalar' || cell.type === 'value') && typeof cell.value === 'string') {
-        return cell.value.trim();
+      if (
+        (cell.type === 'scalar' || cell.type === 'value') &&
+        (typeof cell.value === 'string' || typeof cell.value === 'number')
+      ) {
+        return String(cell.value).trim();
       }
       if (cell.type === 'entity' && typeof cell.name === 'string') {
         return cell.name.trim();
@@ -703,12 +753,18 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
             const name = readCellText(r.cells[SYS.Name]);
             if (!name) return null;
             const description = readCellText(r.cells[SYS.Description]) || undefined;
+            const rawDate =
+              (pubDateProp ? readCellText(r.cells[pubDateProp]) : '') ||
+              (yearProp ? readCellText(r.cells[yearProp]) : '');
+            const yrMatch = /\b((?:1\d|20)\d{2})\b/.exec(rawDate);
+            const facets = yrMatch?.[1] ? `Year: ${yrMatch[1]}` : undefined;
             return {
               id: r.entityId,
               space: r.sourceSpace,
               spaceIds: r.sourceSpace ? [r.sourceSpace] : undefined,
               name,
               description,
+              ...(facets ? { facets } : {}),
               types: [{ id: targetType.id, name: targetType.name }],
               popularity: 0,
               score: 1.0,
@@ -746,7 +802,9 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
   }
 
   let gqlHits: RelaySemanticHit[] = [];
-  const ranGql = Boolean(reconciledTypes[0] && (intent.locationPhrase || intent.creatorPhrase) && liveGraph);
+  const ranGql = Boolean(
+    reconciledTypes[0] && (intent.locationPhrase || intent.creatorPhrase || intent.yearRange) && liveGraph,
+  );
   if (ranGql) {
     const seenVerified = new Set<string>();
     for (const h of lexHits) {
@@ -763,14 +821,17 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
           (earlyCreatorTokens.length >= 2 && earlyCreatorTokens.every(tok => ctxKey.includes(tok)));
         if (!cOk) continue;
       }
+      if (intent.yearRange && evaluateYearMatch(h.facets, h.name, h.description, intent.yearRange) !== 'match') {
+        continue;
+      }
       seenVerified.add(h.id);
       if (seenVerified.size >= Math.min(5, limit)) break;
     }
-    if (seenVerified.size >= Math.min(5, limit)) {
+    if (seenVerified.size >= Math.min(5, limit) && intent.sortIntent !== 'newest') {
       cancel.completeWaves();
     } else {
       const elapsed = Math.round(performance.now() - t0);
-      const graceMs = Math.min(450, Math.max(120, 750 - elapsed));
+      const graceMs = Math.min(550, Math.max(180, 850 - elapsed));
       gqlHits = await Promise.race([
         gqlPromise,
         new Promise<RelaySemanticHit[]>(resolve => setTimeout(() => resolve([]), graceMs)),
@@ -986,9 +1047,43 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
   for (const h of gqlHits) absorb(h, 'gql', gqlNorm.get(h.id) ?? 0);
 
   const queryKey = canonicalTitleKey(normalizedQuery);
+  const queryCompact = compactAlphaNumKey(normalizedQuery);
   const queryTokens = queryKey.split(' ').filter(t => t.length >= 2);
   const allowHeadlines = NEWS_CLAIM_QUERY_RE.test(normalizedQuery);
   const allowSpaceEntities = SPACE_QUERY_RE.test(normalizedQuery);
+  const allowMetaLists = LIST_META_QUERY_RE.test(normalizedQuery);
+  const currentYear = new Date().getUTCFullYear();
+
+  // Check if a strong real-world primary entity (not a secondary taxonomy tag/genre) has an exact
+  // title match so `"Paris"` keeps `Paris [City]` at #1 while `"AI"` surfaces `AI [Space, Topic]` #1.
+  const SECONDARY_TAXONOMY_TYPES = new Set(['genre', 'tag', 'category', 'label', 'keyword']);
+  let hasHighPopNonSpaceExact = false;
+  for (const cand of byId.values()) {
+    const isSpace = cand.types.some(t => t.name.trim().toLowerCase() === 'space');
+    if (isSpace) continue;
+    const isOnlyTaxonomy =
+      cand.types.length > 0 && cand.types.every(t => SECONDARY_TAXONOMY_TYPES.has(t.name.trim().toLowerCase()));
+    if (isOnlyTaxonomy) continue;
+    const tk = canonicalTitleKey(cand.name);
+    if (tk === queryKey && (cand.popularity >= 500_000 || cand.spaceIds.size >= 3)) {
+      hasHighPopNonSpaceExact = true;
+      break;
+    }
+  }
+
+  // Knowledge-graph Creator Hub signal: count how many OTHER candidates in the pool cite a name
+  // in their structured `By:` facet (`"Wu-Tang Clan"`, `"Radiohead"`, `"Akira Kurosawa"`).
+  // Canonical creators naturally outrank derivative albums/works sharing their prefix.
+  const creatorHubCounts = new Map<string, number>();
+  for (const cand of byId.values()) {
+    if (!cand.facets) continue;
+    const byMatch = /(?:^|\|\s*)By:\s*([^|]+)/i.exec(cand.facets)?.[1];
+    if (!byMatch) continue;
+    for (const part of byMatch.split(',')) {
+      const ck = canonicalTitleKey(part);
+      if (ck.length >= 2) creatorHubCounts.set(ck, (creatorHubCounts.get(ck) ?? 0) + 1);
+    }
+  }
 
   // Location & creator verification needles, plus distinctive entity-name tokens
   // (e.g. `"Bestia"` in `"Bestia Los Angeles"`, excluding location/creator/type/verb tokens so
@@ -1058,7 +1153,40 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
   const scored: CandidateAccumulator[] = [];
   for (const cand of byId.values()) {
     const titleKey = canonicalTitleKey(cand.name);
-    const exactTitle = titleKey === queryKey ? 1.0 : titleKey.startsWith(queryKey) ? 0.55 : 0;
+    const candCompact = compactAlphaNumKey(cand.name);
+    const compactExact = queryCompact.length >= 4 && candCompact === queryCompact;
+    const compactShortPrefix =
+      !compactExact &&
+      queryCompact.length >= 4 &&
+      candCompact.startsWith(queryCompact) &&
+      candCompact.length <= queryCompact.length + 8;
+    const compactPrefix =
+      !compactExact && !compactShortPrefix && queryCompact.length >= 4 && candCompact.startsWith(queryCompact);
+    const isMetaListStub =
+      !allowMetaLists && (META_LIST_TITLE_RE.test(cand.name) || WIKIMEDIA_STUB_DESC_RE.test(cand.description ?? ''));
+    const exactTitle = isMetaListStub
+      ? 0
+      : titleKey === queryKey || compactExact
+        ? 1.0
+        : compactShortPrefix
+          ? Math.max(0.68, 0.9 - 0.025 * (candCompact.length - queryCompact.length))
+          : titleKey.startsWith(queryKey) || compactPrefix
+            ? 0.52
+            : 0;
+    const creatorHubMentions = creatorHubCounts.get(titleKey) ?? 0;
+    const creatorHubBonus =
+      rerankPlan === 'entity_lookup' && exactTitle >= 0.5 && creatorHubMentions > 0
+        ? Math.min(0.42, 0.24 + 0.08 * creatorHubMentions)
+        : 0;
+    const titleWords = titleKey ? titleKey.split(' ').length : 0;
+    const concisenessBonus =
+      rerankPlan === 'entity_lookup' && exactTitle >= 0.5 && queryTokens.length <= 2
+        ? titleWords <= queryTokens.length + 2
+          ? 0.18
+          : titleWords >= queryTokens.length + 4
+            ? -0.22
+            : 0
+        : 0;
     const titleOverlap = tokenOverlapRatio(queryTokens, cand.name);
     const fullContext = [cand.facets ?? '', cand.description ?? ''].filter(Boolean).join(' ');
     const descOverlap = tokenOverlapRatio(queryTokens, fullContext);
@@ -1157,11 +1285,20 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
       creatorBonus = creatorMatched ? 0.36 : -0.42;
     }
 
-    // Deterministic temporal / year-range verification (`"90s RPG games"`, `"films from 1994"`, `"movies after 2015"`)
+    // Deterministic temporal / year-range verification + temporal sort intent (`"new books"`, `"classic films"`)
     let yearBonus = 0;
+    const candYear = extractCandidateYear(cand.facets, cand.name, cand.description);
     if (intent.yearRange) {
       cand.yearStatus = evaluateYearMatch(cand.facets, cand.name, cand.description, intent.yearRange);
-      yearBonus = cand.yearStatus === 'match' ? 0.45 : cand.yearStatus === 'mismatch' ? -0.75 : -0.12;
+      yearBonus = cand.yearStatus === 'match' ? 0.48 : cand.yearStatus === 'mismatch' ? -0.82 : -0.14;
+    }
+    if (intent.sortIntent === 'newest' && candYear !== null) {
+      if (candYear >= currentYear - 1 && candYear <= currentYear + 1) yearBonus += 0.42;
+      else if (candYear >= currentYear - 3 && candYear <= currentYear + 1) yearBonus += 0.22;
+      else if (candYear < currentYear - 5) yearBonus -= 0.65;
+    } else if (intent.sortIntent === 'classic' && candYear !== null) {
+      if (candYear <= 2000) yearBonus += 0.32;
+      else if (candYear >= currentYear - 5) yearBonus -= 0.25;
     }
 
     // Hard negation enforcement (`"without aliens"`, `"without superheroes"`, `"not in France"`, `"except Inception"`)
@@ -1204,20 +1341,53 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
           Math.max(titleOverlap, distinctiveOverlap, descOverlap, cand.vecScore, cand.gqlScore, cand.rerankScore),
       ),
     );
-    const priorWeight = exactTitle >= 1.0 && rerankPlan === 'entity_lookup' ? 0.62 : 0.28;
+    const priorWeight =
+      intent.sortIntent === 'newest'
+        ? 0.14
+        : intent.sortIntent === 'underrated'
+          ? 0.08
+          : exactTitle >= 1.0 && rerankPlan === 'entity_lookup'
+            ? 0.62
+            : 0.28;
     const priorBoost = priorWeight * relevanceGate * staticPrior;
 
-    // Structural sentence-claim/headline penalty unless query explicitly asks for news/claims
+    // Structural sentence-claim/headline & Wikimedia meta-list stub penalties
     const headlinePenalty = !allowHeadlines && isSentenceLikeHeadline(cand.name, cand.types) ? -0.55 : 0;
+    const metaListPenalty = isMetaListStub ? -1.35 : 0;
 
-    // Demote Geo workspace `Space` entities (e.g. `Paris [Space, Region]`) below real-world
-    // entities (`Paris [Place, Destination]`) unless the query asks for Spaces explicitly.
-    const spaceEntityPenalty =
-      !allowSpaceEntities && cand.types.some(t => t.name.trim().toLowerCase() === 'space') ? -0.65 : 0;
+    // Smart Space navigational policy:
+    // - Always demote `"System entity for space ..."` internal boilerplate (`-0.95`).
+    // - Surface curated topic Spaces (`"AI [Space, Topic]"`) cleanly at #1 when exact-matched with
+    //   no dominant real-world non-Space entity, while keeping `"Paris [City]"` ahead of `"Paris [Space]"`.
+    const isSpaceEntity = cand.types.some(t => t.name.trim().toLowerCase() === 'space');
+    const isTopicSpace =
+      isSpaceEntity && (cand.types.some(t => t.name.trim().toLowerCase() === 'topic') || cand.spaceIds.size >= 3);
+    const isSystemSpaceStub = SYSTEM_SPACE_DESC_RE.test(cand.description ?? '');
+    const spaceEntityPenalty = isSystemSpaceStub
+      ? -0.95
+      : !isSpaceEntity
+        ? 0
+        : allowSpaceEntities
+          ? 0.25
+          : preferredTypeIds.size === 0 && exactTitle >= 1.0 && !hasHighPopNonSpaceExact
+            ? isTopicSpace
+              ? 0.34
+              : 0.18
+            : -0.45;
+
+    // Slightly damp standalone secondary taxonomy tags (`Genre`/`Tag`) on untyped navigational
+    // lookups when richer primary entities or curated Spaces exist with the same title.
+    const isStandaloneTaxonomy =
+      preferredTypeIds.size === 0 &&
+      cand.types.length > 0 &&
+      cand.types.every(t => SECONDARY_TAXONOMY_TYPES.has(t.name.trim().toLowerCase()));
+    const taxonomyPenalty = isStandaloneTaxonomy ? -0.22 : 0;
 
     cand.score =
       baseRetrieval +
-      0.38 * exactTitle +
+      0.42 * exactTitle +
+      concisenessBonus +
+      creatorHubBonus +
       0.34 * exactDistinctive +
       0.42 * distinctiveOverlap +
       0.48 * qualifierOverlap +
@@ -1236,7 +1406,9 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
       affinityBonus +
       priorBoost +
       headlinePenalty +
-      spaceEntityPenalty;
+      metaListPenalty +
+      spaceEntityPenalty +
+      taxonomyPenalty;
 
     scored.push(cand);
   }
@@ -1373,11 +1545,33 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     }
   }
 
-  // Type-Aware Ontology-DAG MMR on short ambiguous untyped queries
+  // Type-Aware Ontology-DAG MMR on short ambiguous untyped queries (with empty-stub & meta-list
+  // guard so un-enriched zero-pop stubs like `"Wutan"` or `"Radiohead's albums in chronological order"`
+  // never displace canonical entities via type-diversity).
   const useMmr = preferredTypeIds.size === 0 && queryTokens.length <= 2 && rankedPool.length > 3;
+  const mmrCandidates = useMmr
+    ? (() => {
+        const rich = rankedPool.filter(c => {
+          if (
+            !allowMetaLists &&
+            (META_LIST_TITLE_RE.test(c.name) || WIKIMEDIA_STUB_DESC_RE.test(c.description ?? ''))
+          ) {
+            return false;
+          }
+          if (SYSTEM_SPACE_DESC_RE.test(c.description ?? '')) return false;
+          return (
+            c.popularity > 0 ||
+            Boolean(c.description?.trim()) ||
+            Boolean(c.facets?.trim()) ||
+            canonicalTitleKey(c.name) === queryKey
+          );
+        });
+        return rich.length >= Math.min(limit, 5) ? rich : rankedPool;
+      })()
+    : rankedPool;
   const finalPool = useMmr
     ? applyTypeAwareMmr(
-        rankedPool.slice(0, Math.max(20, limit * 2)).map(c => ({
+        mmrCandidates.slice(0, Math.max(20, limit * 2)).map(c => ({
           ...c,
           title: c.name,
           primaryType: c.types[0]?.name || c.types[0]?.id || '',

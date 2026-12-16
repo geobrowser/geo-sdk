@@ -18,12 +18,23 @@ export function foldDiacritics(raw: string): string {
   return raw
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[\u2010-\u2015\u2212]/g, '-')
     .replace(/ß/g, 'ss')
     .replace(/[øØ]/g, ch => (ch === 'Ø' ? 'O' : 'o'))
     .replace(/[łŁ]/g, ch => (ch === 'Ł' ? 'L' : 'l'))
     .replace(/[đĐ]/g, ch => (ch === 'Đ' ? 'D' : 'd'))
     .replace(/[æÆ]/g, ch => (ch === 'Æ' ? 'Ae' : 'ae'))
     .replace(/[œŒ]/g, ch => (ch === 'Œ' ? 'Oe' : 'oe'));
+}
+
+/**
+ * Strips spaces, Unicode dashes, and punctuation so joined/compound forms match
+ * canonical hyphenated or spaced names (`"wutang"` <-> `"Wu\u2010Tang Clan"`, `"starwars"` <-> `"Star Wars"`).
+ */
+export function compactAlphaNumKey(raw: string): string {
+  return foldDiacritics(raw)
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
 }
 
 export function splitCamelCase(raw: string): string {

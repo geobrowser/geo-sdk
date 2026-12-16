@@ -1604,4 +1604,230 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
     });
     expect(tokyoEat.results[0]?.name).toBe('Ginza Bairin');
   });
+
+  test('Rank@1 proximity invariants: compound-prefix + Creator Hub ("wutang"), meta-list stub damping ("Radiohead"), date:YYYY-MM-DD recency ("new books"), and Space navigational policy ("AI" vs "Paris")', async () => {
+    const booksSpace = '0477636ace64280fc43a9f440a502291';
+    const familySpace = '018c14ee80f34e989060ee1adf757e98';
+    const aiSpace = '41e851610e13a19441c4d980f2f2ce6b';
+    const bookTypeId = '8864304115334498b8ea6c1ae833628e';
+    const spaceTypeId = '362c1dbddc6444bba3c4652f38a642d7';
+    const topicTypeId = '5ef5a5860f274d8e8f6c59ae5b3e89e2';
+    const genreTypeId = '11112222333344448555666677778888';
+    const groupTypeId = '22223333444445558666777788889999';
+    const albumTypeId = '3333444455554666877788889999aaaa';
+    const pubDateProp = '43e97d73ab0a4402b191b45c1544ff36';
+
+    const graph = buildLiveOntologyGraphFromSchema({
+      spaceId: '666b6cf365e248329359cb7393cca449',
+      types: [
+        { id: bookTypeId, name: 'Book' },
+        { id: spaceTypeId, name: 'Space' },
+        { id: topicTypeId, name: 'Topic' },
+        { id: genreTypeId, name: 'Genre' },
+        { id: groupTypeId, name: 'Musical group' },
+        { id: albumTypeId, name: 'Album' },
+      ],
+      properties: [{ id: pubDateProp, name: 'Publication date', valueType: 'Date', targetTypes: [] }],
+      typeRoutes: [{ typeId: bookTypeId, spaceIds: [booksSpace, familySpace] }],
+    });
+
+    // 1. "wutang" -> "Wu\u2010Tang Clan" #1 over "Wu\u2010Tang Forever" album & empty "Wutan" stub
+    const wutang = await smartSearch({
+      query: 'wutang',
+      liveGraph: graph,
+      relayToken: 'test-token',
+      fetchImpl: (async () =>
+        new Response(
+          JSON.stringify({
+            results: [
+              {
+                id: '50000000000040008000000000000001',
+                spaceId: aiSpace,
+                name: 'Wu\u2010Tang Forever',
+                description: 'Second studio album.',
+                facets: 'By: Wu\u2010Tang Clan | Tags: Hip-Hop',
+                typeIds: [albumTypeId],
+                typeNames: ['Album'],
+                popularity: 3_600_000,
+                score: 0.032,
+              },
+              {
+                id: '50000000000040008000000000000002',
+                spaceId: aiSpace,
+                name: 'Wu\u2010Tang Clan',
+                description: 'American hip hop group.',
+                facets: 'Tags: Hip-Hop',
+                typeIds: [groupTypeId],
+                typeNames: ['Musical group'],
+                popularity: 1_300_000,
+                score: 0.03,
+              },
+              {
+                id: '50000000000040008000000000000003',
+                spaceId: aiSpace,
+                name: 'Wutan',
+                typeIds: [topicTypeId],
+                typeNames: ['Topic'],
+                popularity: 0,
+                score: 0.02,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )) as typeof fetch,
+    });
+    expect(wutang.results[0]?.name).toBe('Wu\u2010Tang Clan');
+
+    // 2. "Radiohead" -> demotes "Radiohead's albums in chronological order" out of top results
+    const radiohead = await smartSearch({
+      query: 'Radiohead',
+      liveGraph: graph,
+      relayToken: 'test-token',
+      fetchImpl: (async () =>
+        new Response(
+          JSON.stringify({
+            results: [
+              {
+                id: '60000000000040008000000000000001',
+                spaceId: aiSpace,
+                name: "Radiohead's albums in chronological order",
+                description: 'Wikimedia list article',
+                typeIds: [],
+                typeNames: [],
+                popularity: 0,
+                score: 0.034,
+              },
+              {
+                id: '60000000000040008000000000000002',
+                spaceId: aiSpace,
+                name: 'Radiohead',
+                description: 'English rock band.',
+                typeIds: [groupTypeId],
+                typeNames: ['Musical group'],
+                popularity: 1_500_000,
+                score: 0.033,
+              },
+              {
+                id: '60000000000040008000000000000003',
+                spaceId: aiSpace,
+                name: 'OK Computer',
+                description: '1997 studio album.',
+                facets: 'By: Radiohead',
+                typeIds: [albumTypeId],
+                typeNames: ['Album'],
+                popularity: 800_000,
+                score: 0.028,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )) as typeof fetch,
+    });
+    expect(radiohead.results[0]?.name).toBe('Radiohead');
+    expect(radiohead.results[1]?.name).toBe('OK Computer');
+
+    // 3. "new books" -> compiles date:YYYY-MM-DD GQL scoped strictly to primary Books space (not Family)
+    let gqlSpacesSeen: string[] = [];
+    let gqlParamsSeen: Record<string, unknown> = {};
+    const newBooks = await smartSearch({
+      query: 'new books',
+      liveGraph: graph,
+      relayToken: 'test-token',
+      fetchImpl: (async (url, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          spaceIds?: string[];
+          params?: Record<string, unknown>;
+        };
+        if (String(url).includes('/v1/knowledge/query')) {
+          gqlSpacesSeen = body.spaceIds ?? [];
+          gqlParamsSeen = body.params ?? {};
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              rows: [
+                {
+                  entityId: '70000000000040008000000000000001',
+                  p00: 'Rising Thunder',
+                  p01: '2026 sci-fi novel.',
+                  p02: '2026-12-01',
+                },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                id: '70000000000040008000000000000002',
+                spaceId: booksSpace,
+                name: 'The Great Gatsby',
+                description: '1925 novel by F. Scott Fitzgerald.',
+                facets: 'Year: 1925',
+                typeIds: [bookTypeId],
+                typeNames: ['Book'],
+                popularity: 9_000_000,
+                score: 0.04,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }) as typeof fetch,
+    });
+    expect(newBooks.intent.sortIntent).toBe('newest');
+    expect(gqlSpacesSeen).toEqual([booksSpace]);
+    expect(String(gqlParamsSeen.p0 ?? '')).toMatch(/^date:\d{4}-01-01$/);
+    expect(String(gqlParamsSeen.p1 ?? '')).toMatch(/^date:\d{4}-\d{2}-\d{2}$/);
+    expect(newBooks.results[0]?.name).toBe('Rising Thunder');
+
+    // 4. "AI" -> curated AI [Space, Topic] #1 over AI [Genre] & "System entity for space" stub
+    const aiRes = await smartSearch({
+      query: 'AI',
+      liveGraph: graph,
+      relayToken: 'test-token',
+      fetchImpl: (async () =>
+        new Response(
+          JSON.stringify({
+            results: [
+              {
+                id: '80000000000040008000000000000001',
+                spaceId: aiSpace,
+                spaceIds: [aiSpace],
+                name: 'AI',
+                typeIds: [genreTypeId],
+                typeNames: ['Genre'],
+                popularity: 1_600_000,
+                score: 0.032,
+              },
+              {
+                id: '80000000000040008000000000000002',
+                spaceId: aiSpace,
+                spaceIds: [aiSpace, booksSpace, familySpace],
+                name: 'AI',
+                typeIds: [spaceTypeId, topicTypeId],
+                typeNames: ['Space', 'Topic'],
+                popularity: 300_000,
+                score: 0.033,
+              },
+              {
+                id: '80000000000040008000000000000003',
+                spaceId: aiSpace,
+                spaceIds: [aiSpace],
+                name: 'AI',
+                description: 'System entity for space AI',
+                typeIds: [spaceTypeId],
+                typeNames: ['Space'],
+                popularity: 0,
+                score: 0.031,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )) as typeof fetch,
+    });
+    expect(aiRes.results[0]?.id).toBe('80000000000040008000000000000002');
+    expect(aiRes.results[0]?.types.some(t => t.name === 'Space')).toBe(true);
+  });
 });

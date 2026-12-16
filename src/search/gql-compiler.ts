@@ -49,6 +49,149 @@ export interface CompiledGqlSearchPlan {
   readonly projectedProps: readonly string[];
   readonly targetType: IndexedOntologyType;
   readonly matchedEdge: boolean;
+  readonly global?: boolean;
+}
+
+/** Canonical Ontology & index properties written onto `chi` by `geodb-search-consumer`. */
+export const CHI_GRAPH_PROPS = {
+  locatedIn: '424a695b97af4f65a603080efab4be90',
+  creator: 'e200041dba1a4ca7b28497fe22d8e234',
+  tag: 'ba68c1f21c2d485f9f0fa673b8e7ecaf',
+  year: 'd3aad9f6c54f43e0a5d357d47914cc7a',
+  score: '5e5e5e5e5e5e4e5e9e5e5e5e5e5e5e5e',
+  facets: '57575757575747579757575757575757',
+  image: '59595959595949599959595959595959',
+} as const;
+
+/**
+ * Compiles 1-RTT Ontology-aware global ISO GQL plans targeting `chi`'s single-node graph
+ * (`Located in` with 2-hop parent edges, `Creator`, `Genre`, typed `Year` integer, `score`).
+ */
+export function compileChiGraphGqlPlans(opts: {
+  readonly intent: ParsedNlIntent;
+  readonly targetType: IndexedOntologyType;
+  readonly locationName?: string | null;
+  readonly limit?: number;
+}): CompiledGqlSearchPlan[] {
+  const { intent, targetType } = opts;
+  const typeHex = escapeIdent(targetType.id);
+  if (!typeHex) return [];
+
+  const props = [
+    SYS.Name,
+    SYS.Description,
+    CHI_GRAPH_PROPS.score,
+    CHI_GRAPH_PROPS.facets,
+    CHI_GRAPH_PROPS.year,
+    CHI_GRAPH_PROPS.image,
+  ];
+  const returnCols = ['n AS entityId', ...props.map((p, i) => `n.\`${p}\` AS p${String(i).padStart(2, '0')}`)];
+  const limit = Math.max(8, Math.min(36, opts.limit ?? 24));
+  const nameProp = SYS.Name;
+
+  const rawLoc = (opts.locationName || intent.locationPhrase || '').trim();
+  const normLoc = rawLoc ? normalizeLocationSync(rawLoc) : null;
+  const canonicalLoc = normLoc?.canonicalName ?? '';
+  const creatorPhrase = (intent.creatorPhrase || '').trim();
+
+  const buildChiPlan = (spec: {
+    kind: CompiledGqlSearchPlan['kind'];
+    matchClause: string;
+    useDistinct: boolean;
+    matchedEdge: boolean;
+    orderBy: string;
+    addPredicates: (bind: (val: unknown) => string, preds: string[]) => void;
+  }): CompiledGqlSearchPlan => {
+    const params: Record<string, unknown> = {};
+    let idx = 0;
+    const bind = (val: unknown): string => {
+      const key = `p${idx++}`;
+      params[key] = val;
+      return `$${key}`;
+    };
+    const preds: string[] = [];
+    spec.addPredicates(bind, preds);
+    if (intent.yearRange) {
+      preds.push(`n.\`${CHI_GRAPH_PROPS.year}\` >= ${bind(intent.yearRange.min)}`);
+      preds.push(`n.\`${CHI_GRAPH_PROPS.year}\` <= ${bind(intent.yearRange.max)}`);
+    }
+    const whereClause = preds.length > 0 ? ` WHERE ${preds.join(' AND ')}` : '';
+    const distinctKw = spec.useDistinct ? 'DISTINCT ' : '';
+    const query = `WITH ONTOLOGY ALIGNMENT ${spec.matchClause}${whereClause} RETURN ${distinctKw}${returnCols.join(', ')} ORDER BY ${spec.orderBy} LIMIT ${limit}`;
+    return {
+      kind: spec.kind,
+      query,
+      params,
+      projectedProps: props,
+      targetType,
+      matchedEdge: spec.matchedEdge,
+      global: true,
+    };
+  };
+
+  const scoreOrder = `n.\`${CHI_GRAPH_PROPS.score}\` DESC`;
+  const yearDescOrder = `n.\`${CHI_GRAPH_PROPS.year}\` DESC, ${scoreOrder}`;
+
+  if (creatorPhrase && canonicalLoc) {
+    return [
+      buildChiPlan({
+        kind: 'creator_join',
+        matchClause: `MATCH (n:\`${typeHex}\`)-[:\`${CHI_GRAPH_PROPS.creator}\`]->(c), (n)-[:\`${CHI_GRAPH_PROPS.locatedIn}\`]->(p)`,
+        useDistinct: true,
+        matchedEdge: true,
+        orderBy: intent.sortIntent === 'newest' ? yearDescOrder : scoreOrder,
+        addPredicates: (bind, preds) => {
+          preds.push(buildCreatorPredicate('c', nameProp, creatorPhrase, bind));
+          preds.push(buildLocationPredicate('p', nameProp, canonicalLoc, bind));
+        },
+      }),
+    ];
+  }
+
+  if (creatorPhrase) {
+    return [
+      buildChiPlan({
+        kind: 'creator_join',
+        matchClause: `MATCH (n:\`${typeHex}\`)-[:\`${CHI_GRAPH_PROPS.creator}\`]->(c)`,
+        useDistinct: true,
+        matchedEdge: true,
+        orderBy: intent.sortIntent === 'newest' ? yearDescOrder : scoreOrder,
+        addPredicates: (bind, preds) => {
+          preds.push(buildCreatorPredicate('c', nameProp, creatorPhrase, bind));
+        },
+      }),
+    ];
+  }
+
+  if (canonicalLoc) {
+    return [
+      buildChiPlan({
+        kind: 'location_join',
+        matchClause: `MATCH (n:\`${typeHex}\`)-[:\`${CHI_GRAPH_PROPS.locatedIn}\`]->(p)`,
+        useDistinct: true,
+        matchedEdge: true,
+        orderBy: intent.sortIntent === 'newest' ? yearDescOrder : scoreOrder,
+        addPredicates: (bind, preds) => {
+          preds.push(buildLocationPredicate('p', nameProp, canonicalLoc, bind));
+        },
+      }),
+    ];
+  }
+
+  if (intent.yearRange) {
+    return [
+      buildChiPlan({
+        kind: 'typed_filter',
+        matchClause: `MATCH (n:\`${typeHex}\`)`,
+        useDistinct: false,
+        matchedEdge: true,
+        orderBy: intent.sortIntent === 'newest' ? yearDescOrder : scoreOrder,
+        addPredicates: () => {},
+      }),
+    ];
+  }
+
+  return [];
 }
 
 export type CompiledSearchGql = CompiledGqlSearchPlan;
@@ -429,18 +572,50 @@ export function compileSearchIntentToGql(opts: {
     }
   }
 
-  const hasYearFilter = Boolean(intent.yearRange && P.year && escapeIdent(P.year));
+  const hasYearProp = Boolean(P.year && escapeIdent(P.year));
+  const pubDateProp = P.publicationDate ? escapeIdent(P.publicationDate) : '';
+  const hasYearFilter = Boolean(intent.yearRange && (hasYearProp || pubDateProp));
   if (!hasYearFilter && !intent.wantsAuthoritySort) return [];
 
-  return [
-    buildPlan({
+  const plans: CompiledGqlSearchPlan[] = [];
+  if (intent.yearRange && pubDateProp) {
+    const pubProps = [...new Set([...props, pubDateProp])].slice(0, 12);
+    const pubReturnCols = ['n AS entityId', ...pubProps.map((p, i) => `n.\`${p}\` AS p${String(i).padStart(2, '0')}`)];
+    const params: Record<string, unknown> = {};
+    const minYr = Math.max(1000, Math.min(2100, intent.yearRange.min));
+    const maxYr = Math.max(minYr, Math.min(2100, intent.yearRange.max));
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const maxIso =
+      intent.sortIntent === 'newest' && maxYr >= Number(todayIso.slice(0, 4))
+        ? todayIso
+        : `${String(maxYr).padStart(4, '0')}-12-31`;
+    params.p0 = `date:${String(minYr).padStart(4, '0')}-01-01`;
+    params.p1 = `date:${maxIso}`;
+    const pubOrder =
+      intent.sortIntent === 'newest'
+        ? ` ORDER BY n.\`${pubDateProp}\` DESC`
+        : orderClause || ` ORDER BY n.\`${pubDateProp}\` DESC`;
+    plans.push({
       kind: 'typed_filter',
-      matchClause: `MATCH (n:\`${typeHex}\`)`,
-      useDistinct: false,
-      matchedEdge: hasYearFilter,
-      addEdgePredicates: () => {},
-    }),
-  ];
+      query: `WITH ONTOLOGY ALIGNMENT MATCH (n:\`${typeHex}\`) WHERE n.\`${pubDateProp}\` >= $p0 AND n.\`${pubDateProp}\` <= $p1 RETURN ${pubReturnCols.join(', ')}${pubOrder} LIMIT ${limit}`,
+      params,
+      projectedProps: pubProps,
+      targetType,
+      matchedEdge: true,
+    });
+  }
+  if (hasYearProp || intent.wantsAuthoritySort) {
+    plans.push(
+      buildPlan({
+        kind: 'typed_filter',
+        matchClause: `MATCH (n:\`${typeHex}\`)`,
+        useDistinct: false,
+        matchedEdge: hasYearProp && Boolean(intent.yearRange),
+        addEdgePredicates: () => {},
+      }),
+    );
+  }
+  return plans;
 }
 
 export const compileSearchIntentToGqlPlans = compileSearchIntentToGql;
@@ -762,6 +937,7 @@ export function isRelayGqlEnabled(explicitToken?: string, breaker: CircuitBreake
 export async function executeRelaySearchGql(opts: {
   readonly compiled: CompiledGqlSearchPlan;
   readonly spaceIds: readonly string[];
+  readonly global?: boolean;
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
   readonly fetchImpl?: typeof fetch;
@@ -776,8 +952,9 @@ export async function executeRelaySearchGql(opts: {
   const relayToken = (opts.relayToken ?? readServerEnv('GEO_RELAY_TOKEN')).trim();
   if (!relayToken) return null;
 
-  const spaces = [...new Set(opts.spaceIds.map(escapeIdent).filter(Boolean))].slice(0, 16);
-  if (spaces.length === 0) return null;
+  const isGlobal = Boolean(opts.global ?? opts.compiled.global);
+  const spaces = isGlobal ? [] : [...new Set(opts.spaceIds.map(escapeIdent).filter(Boolean))].slice(0, 16);
+  if (!isGlobal && spaces.length === 0) return null;
 
   const relayOrigin = (
     opts.relayOrigin ??
@@ -797,7 +974,7 @@ export async function executeRelaySearchGql(opts: {
         authorization: `Bearer ${relayToken}`,
       },
       body: JSON.stringify({
-        spaceIds: spaces,
+        ...(isGlobal ? { global: true } : { spaceIds: spaces }),
         query: opts.compiled.query,
         params: opts.compiled.params,
         limit: 30,
@@ -823,7 +1000,7 @@ export async function executeRelaySearchGql(opts: {
       return null;
     }
     breaker.recordSuccess();
-    return decodeRelayGqlRows(data.rows, opts.compiled.projectedProps, spaces[0]!);
+    return decodeRelayGqlRows(data.rows, opts.compiled.projectedProps, spaces[0] ?? '');
   } catch (err) {
     if (!opts.signal?.aborted && !isAbortError(err)) {
       breaker.recordFailure({ callerSignal: opts.signal, error: err });
