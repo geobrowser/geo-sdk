@@ -27,7 +27,10 @@ export function compare(a: MaybePosition, b: MaybePosition) {
   if (a === null && b === null) return 0;
   if (a === null) return 1; // a goes to bottom
   if (b === null) return -1; // b goes to bottom
-  return a.localeCompare(b);
+  // GRC-20 Core §2.2: unsigned ASCII / UTF-8 byte order (never locale-dependent).
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
 }
 
 /**

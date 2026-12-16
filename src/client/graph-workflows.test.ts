@@ -56,7 +56,7 @@ describe('geo graph workflow clients', () => {
     const geo = createGeoClient({ network: customNetwork(), fetch });
 
     const result = await geo.comments.create({
-      id: 'ffffffffffffffffffffffffffffffff',
+      id: 'f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0',
       content: 'Deep reply',
       replyTo: { entityId: ENTITY_ID, spaceId: SPACE_ID },
     });

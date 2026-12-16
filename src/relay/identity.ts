@@ -32,19 +32,29 @@ export const GEO = {
 } as const;
 
 const HEX32_RE = /^[0-9a-f]{32}$/;
+const ALL_ZERO_HEX = '00000000000000000000000000000000';
+const WILDCARD_SUFFIX_HEX = 'ffffffffffffffffffffffff';
 
-/** Normalizes a 32-hex or dashed RFC 4122 UUID to 32 lowercase hex digits. Throws on invalid input. */
+function isReservedSentinelHex(cleaned: string): boolean {
+  return cleaned === ALL_ZERO_HEX || cleaned.endsWith(WILDCARD_SUFFIX_HEX);
+}
+
+/** Normalizes a 32-hex or dashed RFC 4122 UUID to 32 lowercase hex digits. Throws on invalid or reserved sentinel input. */
 export function normalizeHexId(raw: string, field = 'id'): string {
   const cleaned = raw.trim().replaceAll('-', '').toLowerCase();
   if (!HEX32_RE.test(cleaned)) {
     throw new Error(`Invalid Geo ${field}: expected 32 hex digits, got "${raw}"`);
   }
+  if (isReservedSentinelHex(cleaned)) {
+    throw new Error(`Invalid Geo ${field}: reserved sentinel ID "${raw}" is prohibited by GRC-20`);
+  }
   return cleaned;
 }
 
-/** Returns true when `raw` is a valid 32-hex or dashed UUID string. */
+/** Returns true when `raw` is a valid non-sentinel 32-hex or dashed UUID string (GRC-20 Core §3.1). */
 export function isValidHexId(raw: string): boolean {
-  return HEX32_RE.test(raw.trim().replaceAll('-', '').toLowerCase());
+  const cleaned = raw.trim().replaceAll('-', '').toLowerCase();
+  return HEX32_RE.test(cleaned) && !isReservedSentinelHex(cleaned);
 }
 
 /** Formats a 32-hex ID as a standard dashed UUID string. */

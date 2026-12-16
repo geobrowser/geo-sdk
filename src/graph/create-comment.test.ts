@@ -8,6 +8,7 @@ import {
   RESOLVED_PROPERTY,
   TYPES_PROPERTY,
 } from '../core/ids/system.js';
+import { compare } from '../core/position.js';
 import { Id } from '../id.js';
 import { toGrcId } from '../id-utils.js';
 import { TESTNET_API_ORIGIN } from './constants.js';
@@ -141,7 +142,7 @@ describe('createComment', () => {
     }
 
     // Direct parent should have lower position than root entity
-    expect(parentPosition.localeCompare(rootPosition)).toBeLessThan(0);
+    expect(compare(parentPosition, rootPosition)).toBeLessThan(0);
 
     // Emission order must also be parent → root
     expect(replyRels[0]?.to).toEqual(toGrcId(entityId));
@@ -192,8 +193,8 @@ describe('createComment', () => {
     }
 
     // Order: direct parent < commentA < root entity
-    expect(parentPosition.localeCompare(commentAPosition)).toBeLessThan(0);
-    expect(commentAPosition.localeCompare(rootPosition)).toBeLessThan(0);
+    expect(compare(parentPosition, commentAPosition)).toBeLessThan(0);
+    expect(compare(commentAPosition, rootPosition)).toBeLessThan(0);
 
     // Emission order must also be parent → commentA → root
     expect(replyRels[0]?.to).toEqual(toGrcId(entityId));

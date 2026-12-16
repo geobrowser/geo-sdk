@@ -1,6 +1,7 @@
 import type { CreateRelation, Op } from '@geoprotocol/grc-20';
 import { describe, expect, it } from 'vitest';
 import { DESCRIPTION_PROPERTY, MARKDOWN_CONTENT, NAME_PROPERTY, REPLY_TO_PROPERTY } from '../core/ids/system.js';
+import { compare } from '../core/position.js';
 import { createEntity } from '../graph/create-entity.js';
 import { createProperty } from '../graph/create-property.js';
 import { createProposalReview } from '../graph/create-proposal-review.js';
@@ -104,8 +105,8 @@ describe('Ops', () => {
     expect(replyRels[0]?.to).toEqual(toGrcId(parent));
     expect(replyRels[1]?.to).toEqual(toGrcId(commentA));
     expect(replyRels[2]?.to).toEqual(toGrcId(root));
-    expect(replyRels[0]?.position?.localeCompare(replyRels[1]?.position ?? '')).toBeLessThan(0);
-    expect(replyRels[1]?.position?.localeCompare(replyRels[2]?.position ?? '')).toBeLessThan(0);
+    expect(compare(replyRels[0]?.position ?? null, replyRels[1]?.position ?? null)).toBeLessThan(0);
+    expect(compare(replyRels[1]?.position ?? null, replyRels[2]?.position ?? null)).toBeLessThan(0);
   });
 
   it('matches Graph proposal review builders', () => {

@@ -14,6 +14,7 @@ import {
   GeoRelayError,
   geoRef,
   isGeoQueryRefusal,
+  isValidHexId,
   normalizeHexId,
   parseWhereRules,
   SYS,
@@ -40,9 +41,15 @@ describe('canonical EntityId derivation (bit-for-bit parity with entity_id.py)',
     expect(entityId('isbn', '978-0-14-044913-6')).toBe('2d720fb58fd54ac1a9ef4123eddfe2a8');
   });
 
-  test('normalizes dashed UUIDs and formats geoRef', () => {
+  test('normalizes dashed UUIDs, formats geoRef, and rejects GRC-20 reserved sentinels', () => {
     expect(normalizeHexId('10101010-1010-4110-8110-101010101010')).toBe(SPACE_ID);
     expect(geoRef('44444444-4444-4444-8444-444444444444')).toBe(`id:${ENTITY_ID}`);
+    expect(isValidHexId('00000000000000000000000000000000')).toBe(false);
+    expect(isValidHexId('ffffffffffffffffffffffffffffffff')).toBe(false);
+    expect(isValidHexId('12345678ffffffffffffffffffffffff')).toBe(false);
+    expect(isValidHexId('12345678fffffffffffffffffffffffe')).toBe(true);
+    expect(() => normalizeHexId('00000000000000000000000000000000')).toThrow('reserved sentinel');
+    expect(() => normalizeHexId('12345678-ffff-ffff-ffff-ffffffffffff')).toThrow('reserved sentinel');
   });
 });
 

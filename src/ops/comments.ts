@@ -1,6 +1,6 @@
 import { COMMENT_TYPE } from '../core/ids/content.js';
 import { MARKDOWN_CONTENT, REPLY_TO_PROPERTY, RESOLVED_PROPERTY } from '../core/ids/system.js';
-import { generateBetween } from '../core/position.js';
+import { compare, generateBetween } from '../core/position.js';
 import { deriveCommentName } from '../graph/comment-utils.js';
 import type { Id as IdType } from '../id.js';
 import { Id } from '../id.js';
@@ -80,12 +80,7 @@ export const create = ({
 
   if (replyToRelations.length > 0) {
     orderedTargets.push({ toEntity: replyTo.entityId, toSpace: replyTo.spaceId });
-    const sorted = [...replyToRelations].sort((a, b) => {
-      if (a.position === null && b.position === null) return 0;
-      if (a.position === null) return 1;
-      if (b.position === null) return -1;
-      return a.position.localeCompare(b.position);
-    });
+    const sorted = [...replyToRelations].sort((a, b) => compare(a.position, b.position));
     for (const relation of sorted) {
       orderedTargets.push({ toEntity: relation.entityId, toSpace: relation.spaceId });
     }

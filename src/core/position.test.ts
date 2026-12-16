@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { generate, sort } from './position.js'; // Adjust import path as needed
+import { compare, generate, sort } from './position.js'; // Adjust import path as needed
 
 describe('fractional index default generation', () => {
   it('should generate a random position', () => {
@@ -82,11 +82,12 @@ describe('fractional index sorting', () => {
       expect(result).toEqual(['a0', `a0${'x'.repeat(50)}`, `a0${'y'.repeat(30)}`]);
     });
 
-    it('should handle mixed case and special characters', () => {
-      const positions = ['Z', 'a', 'A', 'z'];
+    it('should sort by unsigned ASCII byte order (GRC-20 Core §2.2)', () => {
+      const positions = ['Z', 'a', 'A', 'z', '9', '0'];
       const result = sort(positions);
-      // JavaScript's localeCompare should handle this correctly
-      expect(result).toEqual(['a', 'A', 'z', 'Z']);
+      // Unsigned ASCII code-point order: '0' (0x30) < '9' (0x39) < 'A' (0x41) < 'Z' (0x5A) < 'a' (0x61) < 'z' (0x7A)
+      expect(result).toEqual(['0', '9', 'A', 'Z', 'a', 'z']);
+      expect(compare('Z', 'a')).toBeLessThan(0);
     });
 
     it('should handle large arrays efficiently', () => {
@@ -110,7 +111,7 @@ describe('fractional index sorting', () => {
         const right = stringValues[i];
 
         if (left && right) {
-          expect(left.localeCompare(right)).toBeLessThanOrEqual(0);
+          expect(compare(left, right)).toBeLessThanOrEqual(0);
         }
       }
 
@@ -143,7 +144,7 @@ describe('fractional index sorting', () => {
         const right = nonEmptyStrings[i];
 
         if (left && right) {
-          expect(left.localeCompare(right)).toBeLessThanOrEqual(0);
+          expect(compare(left, right)).toBeLessThanOrEqual(0);
         }
       }
     });
