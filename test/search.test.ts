@@ -43,6 +43,8 @@ import {
   resolveCreatorEdgeIds,
   resolveOntologySortalRoot,
   SearchCancellationTree,
+  selectRelevantSpaces,
+  selectTraversalSpaces,
   SearchPipelineTracker,
   SingleflightGroup,
   selectCoherentComparePair,
@@ -1829,5 +1831,93 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
     });
     expect(aiRes.results[0]?.id).toBe('80000000000040008000000000000002');
     expect(aiRes.results[0]?.types.some(t => t.name === 'Space')).toBe(true);
+  });
+
+  test('selectRelevantSpaces routes above threshold, excludes raw bulk datasets, and selectTraversalSpaces expands cross-Space joins', async () => {
+    const restTypeId = 'a47ac08772a546bc90fbe4711612b062';
+    const placeTypeId = '11111111111141118111111111111101';
+    const personTypeId = '11111111111141118111111111111102';
+    const diningSpace = '188e877b939f4e0aa7b3575ff8e7235d';
+    const nySpace = '6ef89175e8104e39ab3e1ff970547a12';
+    const placesSpace = '22222222222242228222222222222201';
+    const peopleSpace = '22222222222242228222222222222202';
+    const osmBulkSpace = '98a0af8f5080450bb91187bba8b52c89';
+
+    const graph = buildLiveOntologyGraph({
+      types: [
+        { id: restTypeId, name: 'Restaurant', spaceIds: [diningSpace] },
+        { id: placeTypeId, name: 'Place', spaceIds: [placesSpace] },
+        { id: personTypeId, name: 'Person', spaceIds: [peopleSpace] },
+      ],
+      subtypeEdges: [{ subtypeId: restTypeId, supertypeId: placeTypeId }],
+      typeRoutes: [
+        { typeId: restTypeId, spaceIds: [diningSpace] },
+        { typeId: placeTypeId, spaceIds: [placesSpace] },
+        { typeId: personTypeId, spaceIds: [peopleSpace] },
+      ],
+      spaces: [
+        { id: diningSpace, name: 'Dining', description: 'Restaurants, bars, and food spots.' },
+        { id: nySpace, name: 'New York', description: 'New York City, Brooklyn, and Manhattan.' },
+        { id: placesSpace, name: 'Places', description: 'Cities and geographic places.' },
+        { id: peopleSpace, name: 'People', description: 'Notable people and creators.' },
+        { id: osmBulkSpace, name: 'OpenStreetMap', description: 'Raw bulk OSM dump.' },
+      ],
+    });
+    const ontology = buildOntologyIndexFromLiveGraph(graph);
+    const intent = parseNaturalLanguageIntent('restaurants in Brooklyn', ontology);
+    const reconciled = reconcileTypesWithLiveOntology({
+      preferredTypes: intent.matchedTypes,
+      qualifierTokens: intent.qualifierTokens,
+      ontology,
+      liveGraph: graph,
+    });
+
+    const route = selectRelevantSpaces({
+      normalizedQuery: 'restaurants in Brooklyn',
+      intent,
+      reconciledTypes: reconciled,
+      ontology,
+      liveGraph: graph,
+    });
+    expect(route.confident).toBe(true);
+    expect(route.spaceIds).toContain(diningSpace);
+    expect(route.spaceIds).toContain(nySpace);
+    expect(route.spaceIds).not.toContain(osmBulkSpace);
+
+    const traversal = selectTraversalSpaces({
+      initialSpaces: route.spaceIds,
+      intent,
+      liveGraph: graph,
+      seedSpaceIds: [peopleSpace],
+    });
+    expect(traversal).toContain(diningSpace);
+    expect(traversal).toContain(nySpace);
+    expect(traversal).toContain(placesSpace);
+    expect(traversal).toContain(peopleSpace);
+    expect(traversal).not.toContain(osmBulkSpace);
+
+    // Exact-entity fast-path skips hybrid when bm25+typeahead already return a canonical exact hit
+    const modesSeen: string[] = [];
+    const fastRes = await smartSearch({
+      query: 'Radiohead',
+      liveGraph: graph,
+      relayToken: 'test-token',
+      fetchImpl: (async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { mode?: string };
+        modesSeen.push(body.mode ?? 'unknown');
+        return new Response(
+          JSON.stringify({
+            results: [
+              { id: '90000000000040008000000000000001', spaceId: peopleSpace, name: 'Radiohead', score: 100 },
+              { id: '90000000000040008000000000000002', spaceId: peopleSpace, name: 'The Bends', score: 70 },
+              { id: '90000000000040008000000000000003', spaceId: peopleSpace, name: 'OK Computer', score: 65 },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }) as typeof fetch,
+    });
+    expect(fastRes.results[0]?.name).toBe('Radiohead');
+    expect(modesSeen).not.toContain('hybrid');
   });
 });

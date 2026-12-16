@@ -60,6 +60,7 @@ import {
   matchesAnySpace,
   selectCoherentComparePair,
 } from './scorer.js';
+import { selectRelevantSpaces, selectTraversalSpaces } from './space-router.js';
 import { SearchCancellationTree } from './state-machines.js';
 
 export interface SmartSearchOptions {
@@ -442,14 +443,31 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
   const preferredTypeIds = new Set<string>(reconciledTypes.map(t => t.id));
   for (const tid of expandPushdownTypeIds(liveGraph, reconciledTypes, 24)) preferredTypeIds.add(tid);
 
-  // Domain-routed Spaces for multi-space affinity scoring and optional GQL fallback
+  // Dynamic threshold-based Space Router for initial candidate retrieval on `nyc`:
+  // selects every curated Space above relevance threshold (up to Relay's 32-Space ceiling) so
+  // `hybrid`/`vector` run 100% locally on `nyc` without WAN fan-out to bulk dataset shards, while
+  // graph traversal separately expands across cross-Space join targets.
+  const spaceRoute = !isScoped
+    ? selectRelevantSpaces({
+        normalizedQuery,
+        intent,
+        reconciledTypes,
+        ontology,
+        liveGraph,
+      })
+    : { spaceIds: explicitSpaces, topScore: 10, confident: true, scored: [] };
+
   const routedTypeSpaces: string[] = [];
   for (const t of reconciledTypes) {
     for (const sid of t.primarySpaceIds) routedTypeSpaces.push(sid);
     for (const sid of t.spaceIds) routedTypeSpaces.push(sid);
     for (const sid of liveGraph?.typeSpaceIdsById.get(t.id) ?? []) routedTypeSpaces.push(sid);
   }
-  const targetAffinitySpaces = new Set<string>(isScoped ? explicitSpaces : [...new Set(routedTypeSpaces)].slice(0, 16));
+  const targetAffinitySpaces = new Set<string>(
+    isScoped
+      ? explicitSpaces
+      : [...new Set([...spaceRoute.spaceIds, ...routedTypeSpaces])].slice(0, 24),
+  );
 
   const cancel = new SearchCancellationTree({ callerSignal: opts.signal });
   const waveTimeout = opts.timeoutMs ?? 2_200;
@@ -526,14 +544,67 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     intent.locationPhrase || intent.creatorPhrase || intent.yearRange || ir.excludeTerms.length > 0,
   );
   const waveLimit = hasConstrainedFilter ? Math.max(36, limit * 3) : Math.max(24, limit * 2);
+  // Keep unscoped `hybrid`/`vector` on the 1-Space unified hybrid index (which holds 2-hop
+  // denormalized facets like `"In: Los Angeles"` and runs in ~43ms server-side without multi-Space
+  // source_vector tail timeouts), while using `spaceRoute` + `selectTraversalSpaces` to steer
+  // local `nyc` ISO GQL graph traversal and domain affinity scoring.
+  const initialScopeArg = isScoped ? { spaceIds: explicitSpaces } : {};
+  const explicitScopeArg = initialScopeArg;
+
+  // Fast-path for crisp 1–3 word exact entity lookups (`"Radiohead"`, `"AI"`, `"Paris"`, `"crypto"`):
+  // fire the ~11ms lexical/typeahead wave first; if it already returns a clean exact canonical match
+  // with strong recall, skip the slow Voyage-4 embedding + hybrid wave completely.
+  const canTryExactFastPath =
+    intent.executionPlan === 'exact_lookup' &&
+    pushdownTypeIds.length === 0 &&
+    !hasConstrainedFilter &&
+    !wantServerRerank &&
+    ir.intent !== 'compare' &&
+    ir.intent !== 'factoid' &&
+    !isUntypedEntityLoc &&
+    normalizedQuery.length <= 28;
+
+  let fastPathTypeaheadHits: RelaySemanticHit[] | null = null;
+  let fastPathSatisfied = false;
+  if (canTryExactFastPath) {
+    const [bm25Fast, typeaheadFast] = await Promise.all([
+      queryRelaySemanticSearch({
+        ...commonRelay,
+        query: normalizedQuery,
+        mode: 'bm25',
+        ...explicitScopeArg,
+        limit: Math.max(16, limit),
+      }),
+      queryRelaySemanticSearch({
+        ...commonRelay,
+        query: normalizedQuery,
+        mode: 'typeahead',
+        ...explicitScopeArg,
+        limit: Math.max(12, limit),
+      }),
+    ]);
+    fastPathTypeaheadHits = [...bm25Fast, ...typeaheadFast];
+    const normKey = canonicalTitleKey(normalizedQuery);
+    const hasExactCanonical = fastPathTypeaheadHits.slice(0, 12).some(h => {
+      const hk = canonicalTitleKey(h.name);
+      return hk === normKey && !isSentenceLikeHeadline(h.name, h.types);
+    });
+    if (hasExactCanonical && fastPathTypeaheadHits.length >= Math.min(3, limit)) {
+      fastPathSatisfied = true;
+    }
+  }
+
   const hybridPromises: Array<Promise<RelaySemanticHit[]>> = [];
-  if (pushdownTypeIds.length > 0) {
+  if (fastPathTypeaheadHits) {
+    hybridPromises.push(Promise.resolve(fastPathTypeaheadHits));
+  }
+  if (!fastPathSatisfied && pushdownTypeIds.length > 0) {
     hybridPromises.push(
       queryRelaySemanticSearch({
         ...commonRelay,
         query: hybridQuery,
         mode: 'hybrid',
-        ...(isScoped ? { spaceIds: explicitSpaces } : {}),
+        ...initialScopeArg,
         typeIds: pushdownTypeIds,
         rerank: wantServerRerank,
         limit: waveLimit,
@@ -541,13 +612,14 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     );
     // Dedicated location-facet BM25 recall leg whenever a target location + type are present so
     // `In: <City>` / `In: <Borough>` entities surface reliably even without literal title overlap.
+    // Runs globally (~11ms server) when unscoped so entities in unexpected Spaces are never missed.
     if (canonicalLocPhrase && !intent.isOriginLocation) {
       hybridPromises.push(
         queryRelaySemanticSearch({
           ...commonRelay,
           query: canonicalLocPhrase,
           mode: 'bm25',
-          ...(isScoped ? { spaceIds: explicitSpaces } : {}),
+          ...explicitScopeArg,
           typeIds: pushdownTypeIds,
           limit: 24,
         }),
@@ -567,7 +639,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
           ...commonRelay,
           query: hybridQuery,
           mode: 'vector',
-          ...(isScoped ? { spaceIds: explicitSpaces } : {}),
+          ...initialScopeArg,
           typeIds: pushdownTypeIds,
           rerank: Boolean(intent.similaritySeed),
           limit: intent.similaritySeed ? 32 : 24,
@@ -576,20 +648,21 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     }
   }
   // Skip redundant untyped hybrid wave when a crisp typed structural query (`pushdownTypeIds > 0`)
-  // already runs typed `hybrid` on `chi` (cutting HTTP concurrency in half and avoiding tail jitter).
+  // already runs typed `hybrid` (cutting HTTP concurrency in half and avoiding tail jitter).
   const needUntypedHybrid =
-    pushdownTypeIds.length === 0 ||
-    ir.intent === 'compare' ||
-    ir.intent === 'factoid' ||
-    Boolean(intent.creatorPhrase) ||
-    Boolean(primaryCafeId);
+    !fastPathSatisfied &&
+    (pushdownTypeIds.length === 0 ||
+      ir.intent === 'compare' ||
+      ir.intent === 'factoid' ||
+      Boolean(intent.creatorPhrase) ||
+      Boolean(primaryCafeId));
   if (needUntypedHybrid) {
     hybridPromises.push(
       queryRelaySemanticSearch({
         ...commonRelay,
         query: expandedQuery,
         mode: 'hybrid',
-        ...(isScoped ? { spaceIds: explicitSpaces } : {}),
+        ...initialScopeArg,
         rerank: wantServerRerank && pushdownTypeIds.length === 0,
         limit: waveLimit,
       }),
@@ -599,6 +672,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
   // typeahead waves on the distinctive head (`"tartine"`) so common city tokens or packaged-food
   // homonyms never crowd out the target entity.
   if (
+    !fastPathSatisfied &&
     preferredTypeIds.size === 0 &&
     intent.locationPhrase &&
     intent.qualifierPhrase.length >= 2 &&
@@ -609,7 +683,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
         ...commonRelay,
         query: intent.qualifierPhrase,
         mode: 'hybrid',
-        ...(isScoped ? { spaceIds: explicitSpaces } : {}),
+        ...initialScopeArg,
         limit: Math.max(24, limit * 2),
       }),
     );
@@ -618,27 +692,27 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
         ...commonRelay,
         query: intent.qualifierPhrase,
         mode: 'typeahead',
-        ...(isScoped ? { spaceIds: explicitSpaces } : {}),
+        ...explicitScopeArg,
         limit: 12,
       }),
     );
   }
   // Compare queries (`"Inception vs Interstellar"`): fire parallel waves for each anchor entity
-  if (ir.intent === 'compare' && ir.anchorEntities.length === 2) {
+  if (!fastPathSatisfied && ir.intent === 'compare' && ir.anchorEntities.length === 2) {
     for (const anchor of ir.anchorEntities) {
       hybridPromises.push(
         queryRelaySemanticSearch({
           ...commonRelay,
           query: anchor,
           mode: 'hybrid',
-          ...(isScoped ? { spaceIds: explicitSpaces } : {}),
+          ...explicitScopeArg,
           limit: 12,
         }),
       );
     }
   }
   // Multi-location OR queries (`"museums in London or Paris"`): ensure the 2nd OR location gets recall
-  if (ir.orLocations.length >= 2 && pushdownTypeIds.length > 0) {
+  if (!fastPathSatisfied && ir.orLocations.length >= 2 && pushdownTypeIds.length > 0) {
     const secondLoc = ir.orLocations[1];
     if (secondLoc) {
       const altQuery = [intent.qualifierPhrase, reconciledTypes[0]?.name ?? '', secondLoc].filter(Boolean).join(' ');
@@ -647,20 +721,20 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
           ...commonRelay,
           query: altQuery,
           mode: 'hybrid',
-          ...(isScoped ? { spaceIds: explicitSpaces } : {}),
+          ...initialScopeArg,
           typeIds: pushdownTypeIds,
           limit: Math.max(16, limit),
         }),
       );
     }
   }
-  if (intent.executionPlan === 'exact_lookup' && normalizedQuery.length <= 24) {
+  if (!fastPathTypeaheadHits && intent.executionPlan === 'exact_lookup' && normalizedQuery.length <= 24) {
     hybridPromises.push(
       queryRelaySemanticSearch({
         ...commonRelay,
         query: normalizedQuery,
         mode: 'typeahead',
-        ...(isScoped ? { spaceIds: explicitSpaces } : {}),
+        ...explicitScopeArg,
         limit: Math.max(12, limit),
       }),
     );
@@ -694,32 +768,24 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
       limit: Math.max(24, limit * 2),
     });
     if (plans.length === 0) return [];
-    // Include target domain Spaces (top 4) plus Places (for location joins) and People (for creator joins)
-    // so cross-space `p.Name = $p0` / `c.Name = $p0` .pv seeks resolve cleanly in ~150-300ms!
-    const joinTargetSpaces: string[] = [];
-    if (intent.locationPhrase) {
-      for (const phrase of ['city', 'place', 'country']) {
-        for (const tid of liveGraph.typeIdsByPhrase.get(phrase) ?? []) {
-          const sid = liveGraph.typeSpaceIdsById.get(tid)?.[0];
-          if (sid) joinTargetSpaces.push(sid);
-        }
-      }
-    }
-    if (intent.creatorPhrase) {
-      for (const tid of liveGraph.typeIdsByPhrase.get('person') ?? []) {
-        const sid = liveGraph.typeSpaceIdsById.get(tid)?.[0];
-        if (sid) joinTargetSpaces.push(sid);
-      }
-    }
-    // For pure temporal/typed scans (`!location && !creator`), scope strictly to the type's primary
-    // owning Space (`Books`, `Film`, etc.) so incidental Spaces without a value-indexed date/year
-    // property (e.g. `Family`/`Parenting`) never cause cross-shard `PropertyNotIndexed` refusals.
+    // Space filtering narrows initial node search; GQL graph traversal expands across the full
+    // cross-Space join neighborhood (Places/Cities/People/Organizations, up to 16 Spaces on `nyc`)
+    // so edges crossing Spaces are traversed freely.
     const isPureTemporalScan = !intent.locationPhrase && !intent.creatorPhrase && Boolean(intent.yearRange);
     const primaryOwnerSpaces =
       targetType.primarySpaceIds.length > 0 ? targetType.primarySpaceIds.slice(0, 1) : routedTypeSpaces.slice(0, 1);
     const gqlSpaces = isPureTemporalScan
       ? [...new Set(isScoped ? explicitSpaces : primaryOwnerSpaces)]
-      : [...new Set([...(isScoped ? explicitSpaces : routedTypeSpaces).slice(0, 4), ...joinTargetSpaces])].slice(0, 6);
+      : selectTraversalSpaces({
+          initialSpaces: isScoped
+            ? explicitSpaces
+            : spaceRoute.spaceIds.length > 0
+              ? spaceRoute.spaceIds
+              : routedTypeSpaces,
+          intent,
+          liveGraph,
+          maxSpaces: 16,
+        });
     if (gqlSpaces.length === 0) return [];
 
     const readCellText = (cell: SearchWireRawCell | undefined): string => {
@@ -789,13 +855,13 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
   const [lexLists, vecHits] = await Promise.all([Promise.all(hybridPromises), vectorPromise]);
   let lexHits = lexLists.flat();
 
-  // If crisp typed `chi` hybrid returned too few hits (< 5), run a fast untyped fallback
-  if (!needUntypedHybrid && lexHits.length < Math.min(5, limit) && !opts.signal?.aborted) {
+  // If crisp typed hybrid returned too few hits (< 5), run a fast untyped fallback
+  if (!fastPathSatisfied && !needUntypedHybrid && lexHits.length < Math.min(5, limit) && !opts.signal?.aborted) {
     const fallbackHits = await queryRelaySemanticSearch({
       ...commonRelay,
       query: expandedQuery,
       mode: 'hybrid',
-      ...(isScoped ? { spaceIds: explicitSpaces } : {}),
+      ...explicitScopeArg,
       limit: waveLimit,
     });
     if (fallbackHits.length > 0) lexHits = [...lexHits, ...fallbackHits];

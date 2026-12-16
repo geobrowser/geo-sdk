@@ -953,7 +953,7 @@ export async function executeRelaySearchGql(opts: {
   if (!relayToken) return null;
 
   const isGlobal = Boolean(opts.global ?? opts.compiled.global);
-  const spaces = isGlobal ? [] : [...new Set(opts.spaceIds.map(escapeIdent).filter(Boolean))].slice(0, 16);
+  const spaces = isGlobal ? [] : [...new Set(opts.spaceIds.map(escapeIdent).filter(Boolean))].slice(0, 32);
   if (!isGlobal && spaces.length === 0) return null;
 
   const relayOrigin = (

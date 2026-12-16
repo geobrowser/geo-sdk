@@ -439,6 +439,12 @@ export interface LiveOntologyPropertyRecord {
   readonly maxCount?: number;
 }
 
+export interface LiveOntologySpaceRecord {
+  readonly id: string;
+  readonly name: string;
+  readonly description?: string;
+}
+
 export interface LiveOntologyGraph {
   readonly loadedAt: number;
   readonly versionId: string | null;
@@ -455,6 +461,8 @@ export interface LiveOntologyGraph {
   readonly unitsById: ReadonlyMap<string, LiveOntologyUnit>;
   readonly unitsByNameLower: ReadonlyMap<string, LiveOntologyUnit>;
   readonly nonIndexedTypeIds: ReadonlySet<string>;
+  readonly spaces: readonly LiveOntologySpaceRecord[];
+  readonly spaceById: ReadonlyMap<string, LiveOntologySpaceRecord>;
 }
 
 const ONTOLOGY_GRAPH_TTL_MS = 30 * 60_000;
@@ -472,6 +480,7 @@ export function buildLiveOntologyGraph(opts: {
   readonly typeRoutes?: ReadonlyArray<{ readonly typeId: string; readonly spaceIds: readonly string[] }>;
   readonly properties?: readonly LiveOntologyPropertyRecord[];
   readonly nonIndexedTypeIds?: readonly string[];
+  readonly spaces?: readonly LiveOntologySpaceRecord[];
   readonly versionId?: string | null;
   readonly loadedAt?: number;
 }): LiveOntologyGraph {
@@ -678,6 +687,21 @@ export function buildLiveOntologyGraph(opts: {
     if (id) nonIndexedTypeIds.add(id);
   }
 
+  const spaces: LiveOntologySpaceRecord[] = [];
+  const spaceById = new Map<string, LiveOntologySpaceRecord>();
+  for (const s of opts.spaces ?? []) {
+    const sid = safeNormHex(s.id);
+    const name = s.name.trim();
+    if (!sid || !name || spaceById.has(sid)) continue;
+    const rec: LiveOntologySpaceRecord = {
+      id: sid,
+      name,
+      ...(s.description?.trim() ? { description: s.description.trim() } : {}),
+    };
+    spaces.push(rec);
+    spaceById.set(sid, rec);
+  }
+
   return {
     loadedAt: opts.loadedAt ?? Date.now(),
     versionId: opts.versionId ?? null,
@@ -694,11 +718,17 @@ export function buildLiveOntologyGraph(opts: {
     unitsById,
     unitsByNameLower,
     nonIndexedTypeIds,
+    spaces,
+    spaceById,
   };
 }
 
 /** Builds a `LiveOntologyGraph` directly from Relay's `GET /v1/knowledge/ontology` response. */
-export function buildLiveOntologyGraphFromSchema(schema: GeoOntologySchema, loadedAt?: number): LiveOntologyGraph {
+export function buildLiveOntologyGraphFromSchema(
+  schema: GeoOntologySchema,
+  loadedAt?: number,
+  spaces?: readonly LiveOntologySpaceRecord[],
+): LiveOntologyGraph {
   const types: LiveOntologyTypeRecord[] = [];
   const subtypeEdges: LiveOntologySubtypeEdge[] = [...(schema.subtypeEdges ?? [])];
   const nonIndexed = new Set<string>(schema.nonIndexedTypeIds ?? []);
@@ -748,6 +778,7 @@ export function buildLiveOntologyGraphFromSchema(schema: GeoOntologySchema, load
     typeRoutes: schema.typeRoutes,
     properties,
     nonIndexedTypeIds: [...nonIndexed],
+    spaces,
     versionId: schema.versionId ?? null,
     loadedAt,
   });
@@ -1123,21 +1154,47 @@ export async function warmLiveOntologyGraph(opts?: {
   const timeoutMs = opts?.timeoutMs ?? 2_000;
 
   return ontologyWarmSingleflight.run(relayOrigin, async () => {
-    // 1. Try 1-RTT anonymous `GET /v1/knowledge/ontology` first
+    // 1. Try 1-RTT anonymous `GET /v1/knowledge/ontology` + public Space catalog in parallel
     try {
       const headers: Record<string, string> = { accept: 'application/json' };
       if (relayToken) headers.authorization = `Bearer ${relayToken}`;
-      const res = await fetchImpl(`${relayOrigin}/v1/knowledge/ontology`, {
-        method: 'GET',
-        headers,
-        signal: AbortSignal.timeout(timeoutMs),
-      });
+      const [res, spacesRes] = await Promise.all([
+        fetchImpl(`${relayOrigin}/v1/knowledge/ontology`, {
+          method: 'GET',
+          headers,
+          signal: AbortSignal.timeout(timeoutMs),
+        }),
+        fetchImpl(`${relayOrigin}/v1/knowledge/spaces?scope=public&limit=3000`, {
+          method: 'GET',
+          headers,
+          signal: AbortSignal.timeout(timeoutMs),
+        }).catch(() => null),
+      ]);
       if (res.ok) {
         const schema = (await res.json()) as GeoOntologySchema;
+        let spaces: LiveOntologySpaceRecord[] = [];
+        if (spacesRes?.ok) {
+          try {
+            const payload = (await spacesRes.json()) as {
+              readonly spaces?: ReadonlyArray<{
+                readonly id?: string;
+                readonly name?: string;
+                readonly description?: string;
+              }>;
+            };
+            spaces = (payload.spaces ?? [])
+              .filter((s): s is { id: string; name: string; description?: string } =>
+                Boolean(s.id && s.name && s.name.trim().length > 0),
+              )
+              .map(s => ({ id: s.id, name: s.name, ...(s.description ? { description: s.description } : {}) }));
+          } catch {
+            spaces = [];
+          }
+        }
         const hasSubtypeDag =
           (schema.subtypeEdges?.length ?? 0) > 0 || Boolean(schema.types?.some(t => (t.subtypeOf?.length ?? 0) > 0));
         if (hasSubtypeDag && (schema.types?.length ?? 0) > 0) {
-          const graph = buildLiveOntologyGraphFromSchema(schema);
+          const graph = buildLiveOntologyGraphFromSchema(schema, undefined, spaces);
           cachedOntologyGraph = graph;
           return graph;
         }

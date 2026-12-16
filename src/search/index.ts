@@ -27,6 +27,7 @@ export * from './orchestrator.js';
 export * from './plan-ir.js';
 export * from './rerank.js';
 export * from './scorer.js';
+export * from './space-router.js';
 export * from './state-machines.js';
 
 export interface RelaySemanticHit {
