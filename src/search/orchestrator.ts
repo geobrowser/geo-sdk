@@ -447,6 +447,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
   const wantServerRerank =
     rerankPlan !== 'entity_lookup' &&
     ir.intent !== 'compare' &&
+    ir.intent !== 'factoid' &&
     !isUntypedEntityLoc &&
     (rerankPlan === 'semantic_discovery' ||
       ir.excludeTerms.length > 0 ||
@@ -871,7 +872,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
         timeoutMs: Math.min(1_200, waveTimeout),
         signal: cancel.requestSignal,
         query: extracted,
-        mode: 'hybrid',
+        mode: 'bm25',
         ...(ansTypeId ? { typeIds: [ansTypeId] } : {}),
         limit: 6,
       });
