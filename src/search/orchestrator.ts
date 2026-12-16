@@ -20,6 +20,7 @@ import {
   COUNTRY_TO_DEMONYM,
   expandLocationAdminVariants,
   expandPlaceSpellingVariants,
+  expandQualifierMorphology,
   foldDiacritics,
   hasSportLeagueConflict,
   normalizeCrossLingualQuery,
@@ -268,6 +269,8 @@ function matchesCandidateLocation(
 }
 
 const SPACE_QUERY_RE = /\b(?:space|spaces|workspace|workspaces|community|communities)\b/i;
+const CAFE_FALLBACK_CUE_RE =
+  /\b(?:coffee|caf[eé]s?|espresso|roaster(?:y|ies)?|bakery|tea\s*house|matcha|pastry|latte|bistro)\b/i;
 
 function matchesAnyNegatedTerm(
   candidateName: string,
@@ -332,6 +335,8 @@ interface CandidateAccumulator {
   matchesPreferredType: boolean;
   matchesLocation: boolean;
   matchesCreator: boolean;
+  matchesQualifier: boolean;
+  isSeedSelf: boolean;
   yearStatus: 'match' | 'mismatch' | 'unknown';
   violatesNegation: boolean;
   distinctiveOverlap: number;
@@ -398,14 +403,18 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     reconciledTypes = [...reconciledTypes, ...ir.multiTargetTypes.filter(t => !seen.has(t.id))];
   }
   // Coffee shops and cafes in Geo's graph are commonly typed as either `Cafe` or `Restaurant`
-  // (with `Tags: Coffee Shop`), so include `Restaurant` alongside `Cafe` when only `Cafe` matched.
-  if (reconciledTypes.length === 1 && reconciledTypes[0]?.name.toLowerCase() === 'cafe') {
+  // (with `Tags: Coffee Shop`), so include `Restaurant` in wire pushdown when only `Cafe` matched,
+  // while requiring a coffee/cafe/bakery cue on `Restaurant`-only hits so pizzerias never sneak in.
+  const primaryCafeId =
+    reconciledTypes.length === 1 && reconciledTypes[0]?.name.toLowerCase() === 'cafe' ? reconciledTypes[0].id : null;
+  let pushdownInputTypes = reconciledTypes;
+  if (primaryCafeId) {
     const restType = ontology.typesByPhrase.get('restaurant')?.[0];
-    if (restType) reconciledTypes = [...reconciledTypes, restType];
+    if (restType) pushdownInputTypes = [...reconciledTypes, restType];
   }
-  const pushdownTypeIds = expandPushdownTypeIds(liveGraph, reconciledTypes, 24);
+  const pushdownTypeIds = expandPushdownTypeIds(liveGraph, pushdownInputTypes, 24);
   const preferredTypeIds = new Set<string>(reconciledTypes.map(t => t.id));
-  for (const tid of pushdownTypeIds) preferredTypeIds.add(tid);
+  for (const tid of expandPushdownTypeIds(liveGraph, reconciledTypes, 24)) preferredTypeIds.add(tid);
 
   // Domain-routed Spaces for multi-space affinity scoring and optional GQL fallback
   const routedTypeSpaces: string[] = [];
@@ -485,11 +494,10 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
         limit: waveLimit,
       }),
     );
-    // When both type and structured location/creator/year constraints exist, also launch a fast
-    // parallel `mode: 'vector'` leg (immune to BM25 adjective hijacking like `"boutique"` or
-    // `"before 1800"`) and, for non-origin city/region queries with qualifiers, a clean location
-    // BM25 leg so verified in-city entities always enter the fusion pool.
-    if (hasConstrainedFilter) {
+    // When both type and structured location/creator/year/similarity constraints exist, also launch
+    // a fast parallel `mode: 'vector'` leg (immune to BM25 adjective/title hijacking like
+    // `"boutique"`, `"before 1800"`, or `"similar to Dune"`).
+    if (hasConstrainedFilter || Boolean(intent.similaritySeed)) {
       hybridPromises.push(
         queryRelaySemanticSearch({
           ...commonRelay,
@@ -497,7 +505,8 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
           mode: 'vector',
           ...(isScoped ? { spaceIds: explicitSpaces } : {}),
           typeIds: pushdownTypeIds,
-          limit: 24,
+          rerank: Boolean(intent.similaritySeed),
+          limit: intent.similaritySeed ? 32 : 24,
         }),
       );
       if (canonicalLocPhrase && !intent.isOriginLocation && intent.qualifierTokens.length > 0) {
@@ -690,7 +699,106 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
   const [lexLists, vecHits, gqlHits] = await Promise.all([Promise.all(hybridPromises), vectorPromise, gqlPromise]);
   cancel.completeWaves();
 
-  const lexHits = lexLists.flat();
+  let lexHits = lexLists.flat();
+
+  // Similarity-seed native vector lookup (`"books similar to Dune"`, `"films like Interstellar"`):
+  // when the initial wave resolves the seed entity's ID, fire a fast `similarToEntityId` vector
+  // search on `chi` (~140ms) so genuine semantic neighbors surface rather than BM25 title sequels.
+  if (intent.similaritySeed && lexHits.length > 0 && !opts.signal?.aborted) {
+    const seedKey = canonicalTitleKey(intent.similaritySeed);
+    const seedMatches = lexHits
+      .filter(h => {
+        const hk = canonicalTitleKey(h.name);
+        return hk === seedKey || hk.startsWith(`${seedKey} `);
+      })
+      .sort(
+        (a, b) =>
+          (canonicalTitleKey(b.name) === seedKey ? 1 : 0) - (canonicalTitleKey(a.name) === seedKey ? 1 : 0) ||
+          (b.popularity ?? 0) +
+            (b.spaceIds?.length ?? 0) * 500_000 -
+            ((a.popularity ?? 0) + (a.spaceIds?.length ?? 0) * 500_000),
+      );
+    const seedHit = seedMatches[0];
+    if (seedHit?.id) {
+      const simHits = await queryRelaySemanticSearch({
+        relayOrigin: opts.relayOrigin,
+        relayToken: opts.relayToken,
+        fetchImpl: opts.fetchImpl,
+        timeoutMs: Math.min(1_200, waveTimeout),
+        signal: cancel.requestSignal,
+        query: intent.similaritySeed,
+        similarToEntityId: seedHit.id,
+        mode: 'vector',
+        ...(isScoped ? { spaceIds: explicitSpaces } : {}),
+        ...(pushdownTypeIds.length > 0 ? { typeIds: pushdownTypeIds } : {}),
+        limit: Math.max(20, limit * 2),
+      });
+      if (simHits.length > 0) lexHits = [...simHits, ...lexHits];
+    }
+  }
+
+  // Factoid answer resolution (`"who directed Parasite"`, `"who wrote Dune"`, `"where is Machu Picchu"`):
+  // pick the highest-authority anchor hit matching `ir.factoid.anchor` and the relation's domain
+  // (`director` -> Film, `author` -> Book, `founder` -> Company), extract its structured
+  // `By:` / `In:` facet answer, and resolve the canonical Person/Place entity at #1.
+  let factoidAnswerKey = '';
+  if (ir.factoid && lexHits.length > 0 && !opts.signal?.aborted) {
+    const anchorKey = canonicalTitleKey(ir.factoid.anchor);
+    const relDomainRe =
+      ir.factoid.relation === 'director'
+        ? /film|movie|tv|series|show/i
+        : ir.factoid.relation === 'author'
+          ? /book|novel|poem|work/i
+          : ir.factoid.relation === 'founder'
+            ? /company|organization|startup|brand/i
+            : ir.factoid.subjectTypeHint
+              ? new RegExp(ir.factoid.subjectTypeHint, 'i')
+              : null;
+    const domainScore = (h: RelaySemanticHit) =>
+      relDomainRe && (h.types ?? []).some(t => relDomainRe.test(t.name ?? '')) ? 1 : 0;
+    const anchorCandidates = lexHits
+      .filter(h => {
+        const hk = canonicalTitleKey(h.name);
+        return (hk === anchorKey || hk.startsWith(`${anchorKey} `)) && Boolean(h.facets);
+      })
+      .sort(
+        (a, b) =>
+          domainScore(b) - domainScore(a) ||
+          (canonicalTitleKey(b.name) === anchorKey ? 1 : 0) - (canonicalTitleKey(a.name) === anchorKey ? 1 : 0) ||
+          (b.popularity ?? 0) +
+            (b.spaceIds?.length ?? 0) * 500_000 -
+            ((a.popularity ?? 0) + (a.spaceIds?.length ?? 0) * 500_000),
+      );
+    const anchorHit = anchorCandidates[0];
+    const fac = anchorHit?.facets ?? '';
+    const extracted =
+      ir.factoid.answerTypeHint === 'Person'
+        ? /(?:^|\|\s*)By:\s*([^|,]+)/i.exec(fac)?.[1]?.trim()
+        : ir.factoid.answerTypeHint === 'Place'
+          ? /(?:^|\|\s*)In:\s*([^|,]+)/i.exec(fac)?.[1]?.trim()
+          : undefined;
+    if (extracted && extracted.length >= 2) {
+      factoidAnswerKey = canonicalTitleKey(extracted);
+      const ansTypeId =
+        ir.factoid.answerTypeHint === 'Person'
+          ? ontology.typesByPhrase.get('person')?.[0]?.id
+          : ir.factoid.answerTypeHint === 'Place'
+            ? ontology.typesByPhrase.get('place')?.[0]?.id
+            : undefined;
+      const ansHits = await queryRelaySemanticSearch({
+        relayOrigin: opts.relayOrigin,
+        relayToken: opts.relayToken,
+        fetchImpl: opts.fetchImpl,
+        timeoutMs: Math.min(1_200, waveTimeout),
+        signal: cancel.requestSignal,
+        query: extracted,
+        mode: 'hybrid',
+        ...(ansTypeId ? { typeIds: [ansTypeId] } : {}),
+        limit: 6,
+      });
+      if (ansHits.length > 0) lexHits = [...ansHits, ...lexHits];
+    }
+  }
   let serverReranked = false;
   for (const h of lexHits) {
     if (typeof h.rerankScore === 'number' && Number.isFinite(h.rerankScore)) {
@@ -755,6 +863,8 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
         matchesPreferredType: false,
         matchesLocation: false,
         matchesCreator: false,
+        matchesQualifier: false,
+        isSeedSelf: false,
         yearStatus: 'unknown',
         violatesNegation: false,
         distinctiveOverlap: 0,
@@ -860,6 +970,11 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
   );
   const distinctiveKey = distinctiveTokens.join(' ');
 
+  const qualifierExpanded = intent.qualifierTokens.map(tok =>
+    expandQualifierMorphology(tok).map(t => foldDiacritics(t).toLowerCase()),
+  );
+  const similaritySeedKey = intent.similaritySeed ? canonicalTitleKey(intent.similaritySeed) : '';
+
   const scored: CandidateAccumulator[] = [];
   for (const cand of byId.values()) {
     const titleKey = canonicalTitleKey(cand.name);
@@ -867,6 +982,39 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     const titleOverlap = tokenOverlapRatio(queryTokens, cand.name);
     const fullContext = [cand.facets ?? '', cand.description ?? ''].filter(Boolean).join(' ');
     const descOverlap = tokenOverlapRatio(queryTokens, fullContext);
+    const fullHay = foldDiacritics(`${cand.name} ${fullContext}`).toLowerCase();
+
+    // Qualifier token alignment (`"Korean barbecue"`, `"tacos"`, `"brutalist"`, `"cozy"`)
+    let qualifierOverlap = 0;
+    if (qualifierExpanded.length > 0) {
+      let qMatched = 0;
+      for (const variants of qualifierExpanded) {
+        if (variants.some(v => v.length >= 2 && fullHay.includes(v))) qMatched++;
+      }
+      qualifierOverlap = qMatched / qualifierExpanded.length;
+      cand.matchesQualifier = qualifierOverlap > 0;
+    }
+
+    // Similarity seed exclusion (`"books similar to Dune"` -> demote `Dune` & `Dune Messiah`
+    // and parenthetical franchise sequels like `House Harkonnen (Dune: ...)` below distinct works)
+    let seedPenalty = 0;
+    if (similaritySeedKey.length >= 3) {
+      const rawNameLow = foldDiacritics(cand.name).toLowerCase();
+      const seedRe = new RegExp(`\\b${escapeRegExp(similaritySeedKey)}\\b`, 'i');
+      const isSeed = titleKey === similaritySeedKey || seedRe.test(titleKey) || seedRe.test(rawNameLow);
+      cand.isSeedSelf = isSeed;
+      if (isSeed) seedPenalty = -1.1;
+    }
+
+    // Factoid direct answer boost (`"who directed Parasite"` -> `Bong Joon-ho [Person]` at #1)
+    const factoidAnswerBoost =
+      factoidAnswerKey.length >= 2
+        ? titleKey === factoidAnswerKey
+          ? 2.2
+          : titleKey.includes(factoidAnswerKey)
+            ? 0.7
+            : 0
+        : 0;
 
     // Distinctive non-location entity-name match (e.g. `"Bestia"` in `"Bestia Los Angeles"`)
     const distinctiveOverlap = distinctiveTokens.length > 0 ? tokenOverlapRatio(distinctiveTokens, cand.name) : 0;
@@ -886,14 +1034,20 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
           0.44 * cand.rerankScore +
           (cand.sources.size >= 2 ? 0.14 : 0);
 
-    // Strict Type alignment (Ontology subtype closure)
+    // Strict Type alignment (Ontology subtype closure, with cafe-cue guard on Restaurant fallback)
     let typeBonus = 0;
     if (preferredTypeIds.size > 0) {
-      const matchesType = cand.types.some(t =>
+      const exactPrimaryMatch = cand.types.some(t =>
         [...preferredTypeIds].some(pref => isSubtypeOrSame(liveGraph, t.id, pref)),
       );
+      const cafeRestaurantFallback =
+        !exactPrimaryMatch &&
+        primaryCafeId !== null &&
+        cand.types.some(t => t.name.toLowerCase() === 'restaurant') &&
+        CAFE_FALLBACK_CUE_RE.test(fullHay);
+      const matchesType = exactPrimaryMatch || cafeRestaurantFallback;
       cand.matchesPreferredType = matchesType;
-      typeBonus = matchesType ? 0.38 : cand.types.length > 0 ? -0.55 : -0.18;
+      typeBonus = exactPrimaryMatch ? 0.38 : cafeRestaurantFallback ? 0.28 : cand.types.length > 0 ? -0.55 : -0.18;
     }
 
     // Location verification against structured `In:` facet first (preventing `"Eat Tokyo"` in
@@ -986,6 +1140,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
       0.38 * exactTitle +
       0.34 * exactDistinctive +
       0.42 * distinctiveOverlap +
+      0.48 * qualifierOverlap +
       0.16 * titleOverlap +
       0.08 * descOverlap +
       typeBonus +
@@ -994,6 +1149,8 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
       creatorBonus +
       yearBonus +
       negationPenalty +
+      seedPenalty +
+      factoidAnswerBoost +
       numericDelta +
       sportConflictPenalty +
       affinityBonus +
@@ -1048,9 +1205,22 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     const tierOther = cleanScored.filter(c => !tierFullIds.has(c.id) && !tierPartialIds.has(c.id));
 
     if (tierFull.length > 0) {
-      orderedPool = [...tierFull, ...tierPartial, ...tierOther];
+      // Within full-constraint matches, prefer qualifier-aligned candidates ahead of generic
+      // in-city hits when explicit qualifiers (`"Korean barbecue"`, `"tacos"`) were requested.
+      const tierQualified =
+        qualifierExpanded.length > 0 ? tierFull.filter(c => c.matchesQualifier || c.rerankScore >= 0.45) : [];
+      const tierQualIds = new Set(tierQualified.map(c => c.id));
+      const orderedFull =
+        tierQualified.length > 0 ? [...tierQualified, ...tierFull.filter(c => !tierQualIds.has(c.id))] : tierFull;
+      orderedPool = [...orderedFull, ...tierPartial, ...tierOther];
     } else if (hasTypeConstraint && tierPartial.length >= Math.min(3, limit)) {
       orderedPool = [...tierPartial, ...tierOther];
+    }
+  }
+  if (similaritySeedKey.length >= 3) {
+    const distinctWorks = orderedPool.filter(c => !c.isSeedSelf);
+    if (distinctWorks.length >= Math.min(3, limit)) {
+      orderedPool = [...distinctWorks, ...orderedPool.filter(c => c.isSeedSelf)];
     }
   }
   if (tailViolating.length > 0) {
