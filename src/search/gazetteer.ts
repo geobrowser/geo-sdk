@@ -584,7 +584,7 @@ export function refineIntentWithLiveDictionaries(opts: {
   }
 
   if (!changed) {
-    return { intent, preResolvedLocation: null };
+    return { intent, preResolvedLocation };
   }
 
   const qualifierPhrase = qualifierTokens.join(' ');
