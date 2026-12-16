@@ -485,11 +485,15 @@ const TITLE_MINOR_WORDS = new Set([
   'der',
 ]);
 
+const HEADLINE_FINITE_VERB_RE =
+  /^(?:is|are|was|were|has|have|had|will|would|can|could|should|may|might|becomes?|became|announces?|announced|launches?|launched|releases?|released|introduces?|introduced|reports?|reported|reveals?|revealed|demands?|demanded|plans?|planned|wins?|won|faces?|faced|says?|said|claims?|claimed|shows?|showed|approves?|approved|rejects?|rejected|blocks?|blocked|signs?|signed|warns?|warned|seeks?|sought|eyes?|raises?|raised|cuts?|drops?|hits?|reaches?|reached)$/;
+
 /**
  * General structural detector for sentence-case news headlines & Claim entities
- * (e.g. `"Chicago mayor demands data center moratorium after community backlash"`) that
- * otherwise hijack exact/prefix entity lookups. Title-Case proper nouns (films, books,
- * universities) have minor stopwords lowercase rather than `>= 4` lowercase content words.
+ * (e.g. `"Chicago mayor demands data center moratorium after community backlash"`,
+ * `"OpenAI's GPT-5.5 is available through the API"`) that otherwise hijack exact/prefix entity
+ * lookups. Title-Case proper nouns (films, books, universities) have minor stopwords lowercase
+ * rather than lowercase declarative verb clauses or `>= 4` lowercase content words.
  */
 export function isSentenceLikeHeadline(
   name: string,
@@ -497,16 +501,24 @@ export function isSentenceLikeHeadline(
 ): boolean {
   if (types?.some(t => HEADLINE_TYPE_RE.test((t.name ?? '').trim()))) return true;
   const words = name.trim().split(/\s+/).filter(Boolean);
-  if (words.length < 7) return false;
+  if (words.length < 6) return false;
   let lowercaseContentWords = 0;
+  let hasLowercaseFiniteVerb = false;
   for (let i = 1; i < words.length; i++) {
     const clean = words[i]!.replace(/^[^A-Za-z]+|[^A-Za-z]+$/g, '');
-    if (clean.length < 4) continue;
-    if (/^[a-z]/.test(clean) && !TITLE_MINOR_WORDS.has(clean)) {
-      lowercaseContentWords++;
+    if (!clean) continue;
+    if (/^[a-z]/.test(clean)) {
+      if (HEADLINE_FINITE_VERB_RE.test(clean)) {
+        hasLowercaseFiniteVerb = true;
+      }
+      if (clean.length >= 4 && !TITLE_MINOR_WORDS.has(clean)) {
+        lowercaseContentWords++;
+      }
     }
   }
-  return lowercaseContentWords >= 4;
+  if (words.length >= 7 && lowercaseContentWords >= 4) return true;
+  if (hasLowercaseFiniteVerb && lowercaseContentWords >= 2) return true;
+  return false;
 }
 
 /**

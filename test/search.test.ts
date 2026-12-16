@@ -1153,7 +1153,7 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
       relayToken: 'test-token',
       fetchImpl: (async (_url, init) => {
         const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
-        if (body.mode === 'bm25' || body.mode === 'typeahead') {
+        if (body.mode === 'hybrid' || body.mode === 'bm25' || body.mode === 'typeahead') {
           return new Response(
             JSON.stringify({
               results: [
@@ -1194,5 +1194,146 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
     // Canonical 2-space rich Tokyo (pop=26M) MUST beat the undescribed 1-space stub (pop=0)!
     expect(smart.results[0]?.id).toBe('bbbbbbbbbbbb4bbb8bbbbbbbbbbbbbbb');
     expect(smart.results[0]?.spaceIds).toEqual([drinksSpace, placesSpace]);
+
+    // 5. Tightened declarative-verb headline detector ("OpenAI's GPT-5.5 is available through the API")
+    expect(isSentenceLikeHeadline("OpenAI's GPT-5.5 is available through the API")).toBe(true);
+    expect(isSentenceLikeHeadline('The Lord of the Rings: The Fellowship of the Ring')).toBe(false);
+
+    // 6. Strict type separation, facet location verification, distinctive name match & server rerank
+    const restTypeId = '11111111111141118111111111111111';
+    const hotelTypeId = '22222222222242228222222222222222';
+    const richGraph = buildLiveOntologyGraph({
+      types: [
+        { id: cityTypeId, name: 'City', spaceIds: [placesSpace] },
+        { id: restTypeId, name: 'Restaurant', spaceIds: [drinksSpace] },
+        { id: hotelTypeId, name: 'Hotel', spaceIds: [placesSpace] },
+      ],
+      subtypeEdges: [],
+      properties: [],
+    });
+
+    const laSmart = await smartSearch({
+      query: 'restaurants in Los Angeles',
+      liveGraph: richGraph,
+      relayToken: 'test-token',
+      fetchImpl: (async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        if (body.mode === 'hybrid') {
+          return new Response(
+            JSON.stringify({
+              results: [
+                {
+                  id: 'aaaa0000000040008000000000000001',
+                  spaceId: placesSpace,
+                  spaceIds: [placesSpace],
+                  name: 'Los Angeles',
+                  description: 'Major city in Southern California.',
+                  typeIds: [cityTypeId],
+                  typeNames: ['City'],
+                  popularity: 50_000_000,
+                  score: 0.032,
+                },
+                {
+                  id: 'aaaa0000000040008000000000000002',
+                  spaceId: drinksSpace,
+                  spaceIds: [drinksSpace],
+                  name: 'Bestia',
+                  description: 'Acclaimed Italian restaurant in the Arts District.',
+                  facets: 'In: Los Angeles, California | Tags: Italian',
+                  typeIds: [restTypeId],
+                  typeNames: ['Restaurant'],
+                  popularity: 120_000,
+                  score: 0.025,
+                },
+                {
+                  id: 'aaaa0000000040008000000000000003',
+                  spaceId: drinksSpace,
+                  spaceIds: [drinksSpace],
+                  name: 'Republique',
+                  description: 'French bistro and bakery.',
+                  facets: 'In: Los Angeles, California | Tags: French',
+                  typeIds: [restTypeId],
+                  typeNames: ['Restaurant'],
+                  popularity: 95_000,
+                  score: 0.024,
+                },
+                {
+                  id: 'aaaa0000000040008000000000000004',
+                  spaceId: drinksSpace,
+                  spaceIds: [drinksSpace],
+                  name: 'Bavel',
+                  description: 'Middle Eastern restaurant.',
+                  facets: 'In: Los Angeles, California | Tags: Middle Eastern',
+                  typeIds: [restTypeId],
+                  typeNames: ['Restaurant'],
+                  popularity: 80_000,
+                  score: 0.022,
+                },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return new Response(JSON.stringify({ results: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }) as typeof fetch,
+    });
+    expect(laSmart.results.slice(0, 3).every(r => r.types[0]?.name === 'Restaurant')).toBe(true);
+
+    let sentRerank = false;
+    const parisSmart = await smartSearch({
+      query: 'boutique hotels in Paris',
+      liveGraph: richGraph,
+      relayToken: 'test-token',
+      fetchImpl: (async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        if (body.rerank === true) sentRerank = true;
+        if (body.mode === 'hybrid') {
+          return new Response(
+            JSON.stringify({
+              reranked: true,
+              results: [
+                {
+                  id: 'bbbb0000000040008000000000000001',
+                  spaceId: placesSpace,
+                  spaceIds: [placesSpace],
+                  name: 'Hotel Hassler',
+                  description: 'Historic luxury hotel.',
+                  facets: 'In: Rome, Italy',
+                  typeIds: [hotelTypeId],
+                  typeNames: ['Hotel'],
+                  popularity: 500_000,
+                  score: 0.03,
+                  rerankScore: 0.25,
+                },
+                {
+                  id: 'bbbb0000000040008000000000000002',
+                  spaceId: placesSpace,
+                  spaceIds: [placesSpace],
+                  name: 'Hotel Costes',
+                  description: 'Intimate boutique hotel on Rue Saint-Honore.',
+                  facets: 'In: Paris, France',
+                  typeIds: [hotelTypeId],
+                  typeNames: ['Hotel'],
+                  popularity: 180_000,
+                  score: 0.024,
+                  rerankScore: 0.91,
+                },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return new Response(JSON.stringify({ results: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }) as typeof fetch,
+    });
+    expect(sentRerank).toBe(true);
+    expect(parisSmart.waves.reranked).toBe(true);
+    expect(parisSmart.results[0]?.name).toBe('Hotel Costes');
   });
 });

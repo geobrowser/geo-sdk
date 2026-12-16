@@ -16,6 +16,12 @@ import { isValidHexId, normalizeHexId, SYS } from '../relay/identity.js';
 import { compileSearchIntentToGql, executeRelaySearchGql, type SearchWireRawCell } from './gql-compiler.js';
 import { queryRelaySemanticSearch, type RelaySemanticHit } from './index.js';
 import {
+  expandLocationAdminVariants,
+  expandPlaceSpellingVariants,
+  foldDiacritics,
+  normalizeLocationSync,
+} from './lexicon.js';
+import {
   buildDynamicOntologyIndex,
   type DynamicOntologyIndex,
   expandPushdownTypeIds,
@@ -27,7 +33,6 @@ import {
   type OntologySeedType,
   reconcileTypesWithLiveOntology,
   resolveCreatorEdgeIds,
-  selectTopOntologyRoutedSpaces,
   warmLiveOntologyGraph,
 } from './ontology.js';
 import { compileQueryToIr, type ParsedNlIntent, parseNaturalLanguageIntent, type QueryIr } from './plan-ir.js';
@@ -70,6 +75,7 @@ export interface SmartSearchHit {
   readonly spaceNames?: readonly string[];
   readonly name: string;
   readonly description?: string;
+  readonly facets?: string;
   readonly imageUrl?: string;
   readonly types: ReadonlyArray<{ readonly id: string; readonly name: string }>;
   readonly popularity: number;
@@ -190,6 +196,31 @@ function mergeStrings(a: readonly string[] | undefined, b: readonly string[] | u
   return [...out];
 }
 
+function buildLocationNeedles(locationPhrase: string): string[] {
+  const { canonicalName } = normalizeLocationSync(locationPhrase);
+  const rawVariants = new Set<string>([
+    ...expandPlaceSpellingVariants(locationPhrase),
+    ...(canonicalName ? expandPlaceSpellingVariants(canonicalName) : []),
+    ...(canonicalName ? expandLocationAdminVariants(canonicalName) : []),
+  ]);
+  const out: string[] = [];
+  for (const v of rawVariants) {
+    const clean = foldDiacritics(v).toLowerCase().trim();
+    if (clean.length >= 2) out.push(clean);
+  }
+  return [...new Set(out)];
+}
+
+function matchesLocationNeedles(candidateText: string, needles: readonly string[]): boolean {
+  if (needles.length === 0 || !candidateText) return false;
+  const hay = foldDiacritics(candidateText).toLowerCase();
+  for (const needle of needles) {
+    const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`\\b${escaped}\\b`, 'i').test(hay)) return true;
+  }
+  return false;
+}
+
 interface CandidateAccumulator {
   id: string;
   spaceId: string;
@@ -198,6 +229,7 @@ interface CandidateAccumulator {
   spaceNames: Set<string>;
   name: string;
   description?: string;
+  facets?: string;
   imageUrl?: string;
   types: Array<{ id: string; name: string }>;
   popularity: number;
@@ -205,6 +237,8 @@ interface CandidateAccumulator {
   lexScore: number;
   vecScore: number;
   gqlScore: number;
+  rerankScore: number;
+  matchesPreferredType: boolean;
   score: number;
 }
 
@@ -259,16 +293,13 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
   const preferredTypeIds = new Set<string>(reconciledTypes.map(t => t.id));
   for (const tid of pushdownTypeIds) preferredTypeIds.add(tid);
 
-  // Domain-routed Spaces for vector search and multi-space affinity scoring
+  // Domain-routed Spaces for multi-space affinity scoring and optional GQL fallback
   const routedTypeSpaces: string[] = [];
   for (const t of reconciledTypes) {
     for (const sid of t.primarySpaceIds) routedTypeSpaces.push(sid);
     for (const sid of t.spaceIds) routedTypeSpaces.push(sid);
     for (const sid of liveGraph?.typeSpaceIdsById.get(t.id) ?? []) routedTypeSpaces.push(sid);
   }
-  const vectorSpaces = isScoped
-    ? explicitSpaces.slice(0, 12)
-    : selectTopOntologyRoutedSpaces(liveGraph, routedTypeSpaces, 12);
   const targetAffinitySpaces = new Set<string>(isScoped ? explicitSpaces : [...new Set(routedTypeSpaces)].slice(0, 16));
 
   const cancel = new SearchCancellationTree({ callerSignal: opts.signal });
@@ -281,33 +312,43 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     signal: cancel.waveSignal,
   };
 
-  // Wave 1: Global curated lexical on `chi` (1 unscoped call covers all 2,174 curated Spaces!)
-  const lexQuery = ir.semanticQuery.trim() || intent.coreSearchQuery.trim() || query;
-  const lexPromises: Array<Promise<RelaySemanticHit[]>> = [];
+  // Trigger server-side `voyage-rerank-2.5-lite` on Relay when the query is open discovery,
+  // carries soft qualifiers / mood / audience modifiers, or has negation (0ms overhead on crisp lookups).
+  const rerankPlan: 'entity_lookup' | 'structured_graph' | 'semantic_discovery' =
+    intent.executionPlan === 'exact_lookup' ? 'entity_lookup' : intent.executionPlan;
+  const wantServerRerank =
+    rerankPlan === 'semantic_discovery' || intent.qualifierTokens.length > 0 || ir.excludeTerms.length > 0;
+
+  // Wave 1: Unified global `mode: 'hybrid'` on `chi` (BM25 + 2-hop facets + 512d Voyage-4 RaBitQ
+  // in 1 RTT; Relay fails open transparently to main cluster if `chi` has 0 vector hits).
+  const hybridQuery = ir.semanticQuery.trim() || intent.coreSearchQuery.trim() || query;
+  const hybridPromises: Array<Promise<RelaySemanticHit[]>> = [];
   if (pushdownTypeIds.length > 0) {
-    lexPromises.push(
+    hybridPromises.push(
       queryRelaySemanticSearch({
         ...commonRelay,
-        query: lexQuery,
-        mode: 'bm25',
+        query: hybridQuery,
+        mode: 'hybrid',
         ...(isScoped ? { spaceIds: explicitSpaces } : {}),
         typeIds: pushdownTypeIds,
-        limit: Math.max(20, limit * 2),
+        rerank: wantServerRerank,
+        limit: Math.max(24, limit * 2),
       }),
     );
   }
-  // Always include untyped global BM25 so exact entity names or subtyped entities never miss
-  lexPromises.push(
+  // Always include untyped global hybrid so exact entity names or un-colocated subtypes never miss
+  hybridPromises.push(
     queryRelaySemanticSearch({
       ...commonRelay,
       query,
-      mode: 'bm25',
+      mode: 'hybrid',
       ...(isScoped ? { spaceIds: explicitSpaces } : {}),
-      limit: Math.max(20, limit * 2),
+      rerank: wantServerRerank && pushdownTypeIds.length === 0,
+      limit: Math.max(24, limit * 2),
     }),
   );
   if (intent.executionPlan === 'exact_lookup' && query.length <= 24) {
-    lexPromises.push(
+    hybridPromises.push(
       queryRelaySemanticSearch({
         ...commonRelay,
         query,
@@ -318,18 +359,8 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     );
   }
 
-  // Wave 2: Dense semantic vector across Ontology-routed Spaces (never multi-shard unscoped 503!)
-  const vectorPromise: Promise<RelaySemanticHit[]> =
-    vectorSpaces.length > 0
-      ? queryRelaySemanticSearch({
-          ...commonRelay,
-          query: ir.semanticQuery.trim() || query,
-          mode: isScoped ? 'hybrid' : 'vector',
-          spaceIds: vectorSpaces,
-          ...(pushdownTypeIds.length > 0 ? { typeIds: pushdownTypeIds } : {}),
-          limit: Math.max(20, limit * 2),
-        })
-      : Promise.resolve([]);
+  // Wave 2: Empty when unified `chi` hybrid handles both BM25 + Voyage-4 vectors in 1 RTT
+  const vectorPromise: Promise<RelaySemanticHit[]> = Promise.resolve([]);
 
   // Wave 3: Parameterized single-edge ISO GQL when structured location/creator slots exist
   const gqlPromise: Promise<RelaySemanticHit[]> = (async () => {
@@ -419,10 +450,17 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     return settled.flat();
   })();
 
-  const [lexLists, vecHits, gqlHits] = await Promise.all([Promise.all(lexPromises), vectorPromise, gqlPromise]);
+  const [lexLists, vecHits, gqlHits] = await Promise.all([Promise.all(hybridPromises), vectorPromise, gqlPromise]);
   cancel.completeWaves();
 
   const lexHits = lexLists.flat();
+  let serverReranked = false;
+  for (const h of lexHits) {
+    if (typeof h.rerankScore === 'number' && Number.isFinite(h.rerankScore)) {
+      serverReranked = true;
+      break;
+    }
+  }
 
   // DBSF normalize each wave independently
   const toNormMap = (items: readonly RelaySemanticHit[], rawFn: (h: RelaySemanticHit, i: number) => number) => {
@@ -441,10 +479,15 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
 
   const byId = new Map<string, CandidateAccumulator>();
   const absorb = (hit: RelaySemanticHit, source: 'lexical' | 'vector' | 'gql', normScore: number) => {
+    const isHybridBoth = hit.semanticMode === 'hybrid' && hit.matchedLegs === 3;
+    const isHybridVecOnly = hit.semanticMode === 'hybrid' && hit.matchedLegs === 2;
+    const rerankVal = typeof hit.rerankScore === 'number' && Number.isFinite(hit.rerankScore) ? hit.rerankScore : 0;
     const existing = byId.get(hit.id);
     if (!existing) {
       const spaceIds = new Set<string>(mergeStrings(hit.spaceIds, hit.space ? [hit.space] : []));
       const spaceNames = new Set<string>(mergeStrings(hit.spaceNames, hit.spaceName ? [hit.spaceName] : []));
+      const sources = new Set<'lexical' | 'vector' | 'gql'>([isHybridVecOnly ? 'vector' : source]);
+      if (isHybridBoth) sources.add('vector');
       byId.set(hit.id, {
         id: hit.id,
         spaceId: hit.space || [...spaceIds][0] || '',
@@ -453,21 +496,28 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
         spaceNames,
         name: hit.name,
         description: hit.description,
+        facets: hit.facets,
         imageUrl: hit.imageUrl,
         types: (hit.types ?? []).map(t => ({ id: t.id, name: t.name ?? '' })),
         popularity: hit.popularity ?? 0,
-        sources: new Set([source]),
-        lexScore: source === 'lexical' ? normScore : 0,
-        vecScore: source === 'vector' ? normScore : 0,
+        sources,
+        lexScore: source === 'lexical' && !isHybridVecOnly ? normScore : 0,
+        vecScore: source === 'vector' || isHybridBoth || isHybridVecOnly ? normScore : 0,
         gqlScore: source === 'gql' ? normScore : 0,
+        rerankScore: rerankVal,
+        matchesPreferredType: false,
         score: 0,
       });
       return;
     }
-    existing.sources.add(source);
-    if (source === 'lexical') existing.lexScore = Math.max(existing.lexScore, normScore);
-    if (source === 'vector') existing.vecScore = Math.max(existing.vecScore, normScore);
+    existing.sources.add(isHybridVecOnly ? 'vector' : source);
+    if (isHybridBoth) existing.sources.add('vector');
+    if (source === 'lexical' && !isHybridVecOnly) existing.lexScore = Math.max(existing.lexScore, normScore);
+    if (source === 'vector' || isHybridBoth || isHybridVecOnly) {
+      existing.vecScore = Math.max(existing.vecScore, normScore);
+    }
     if (source === 'gql') existing.gqlScore = Math.max(existing.gqlScore, normScore);
+    if (rerankVal > existing.rerankScore) existing.rerankScore = rerankVal;
     for (const sid of mergeStrings(hit.spaceIds, hit.space ? [hit.space] : [])) {
       existing.spaceIds.add(sid);
     }
@@ -478,6 +528,9 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     if (!existing.spaceName && hit.spaceName) existing.spaceName = hit.spaceName;
     if ((hit.description?.length ?? 0) > (existing.description?.length ?? 0)) {
       existing.description = hit.description;
+    }
+    if ((hit.facets?.length ?? 0) > (existing.facets?.length ?? 0)) {
+      existing.facets = hit.facets;
     }
     if (!existing.imageUrl && hit.imageUrl) existing.imageUrl = hit.imageUrl;
     if (existing.types.length === 0 && (hit.types?.length ?? 0) > 0) {
@@ -494,24 +547,64 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
   const queryTokens = queryKey.split(' ').filter(t => t.length >= 2);
   const allowHeadlines = NEWS_CLAIM_QUERY_RE.test(query);
 
+  // Location verification needles and distinctive non-location / non-type entity-name tokens
+  // (e.g. `"Bestia"` in `"Bestia Los Angeles"` vs `"Los Angeles"` location phrase).
+  const locationNeedles = intent.locationPhrase ? buildLocationNeedles(intent.locationPhrase) : [];
+  const locationTokenSet = new Set<string>(locationNeedles.flatMap(n => n.split(/\s+/).filter(t => t.length >= 2)));
+  const typeTokenSet = new Set<string>(
+    reconciledTypes.flatMap(t =>
+      canonicalTitleKey(t.name)
+        .split(' ')
+        .filter(w => w.length >= 2),
+    ),
+  );
+  const distinctiveTokens = queryTokens.filter(
+    t =>
+      !locationTokenSet.has(t) &&
+      !typeTokenSet.has(t) &&
+      !['in', 'at', 'of', 'by', 'for', 'the', 'best', 'top', 'near'].includes(t),
+  );
+  const distinctiveKey = distinctiveTokens.join(' ');
+
   const scored: CandidateAccumulator[] = [];
   for (const cand of byId.values()) {
     const titleKey = canonicalTitleKey(cand.name);
     const exactTitle = titleKey === queryKey ? 1.0 : titleKey.startsWith(queryKey) ? 0.55 : 0;
     const titleOverlap = tokenOverlapRatio(queryTokens, cand.name);
-    const descOverlap = tokenOverlapRatio(queryTokens, cand.description ?? '');
+    const fullContext = [cand.facets ?? '', cand.description ?? ''].filter(Boolean).join(' ');
+    const descOverlap = tokenOverlapRatio(queryTokens, fullContext);
 
-    // Multi-wave convex fusion
+    // Distinctive non-location entity-name match (e.g. `"Bestia"` in `"Bestia Los Angeles"`)
+    const distinctiveOverlap = distinctiveTokens.length > 0 ? tokenOverlapRatio(distinctiveTokens, cand.name) : 0;
+    const exactDistinctive =
+      distinctiveKey.length >= 3 && (titleKey === distinctiveKey || titleKey.startsWith(`${distinctiveKey} `))
+        ? 1.0
+        : 0;
+
+    // Multi-wave convex fusion + server-side cross-encoder rerank score
     const baseRetrieval =
-      0.46 * cand.lexScore + 0.44 * cand.vecScore + 0.55 * cand.gqlScore + (cand.sources.size >= 2 ? 0.14 : 0);
+      0.46 * cand.lexScore +
+      0.44 * cand.vecScore +
+      0.55 * cand.gqlScore +
+      0.44 * cand.rerankScore +
+      (cand.sources.size >= 2 ? 0.14 : 0);
 
-    // Type alignment (Ontology subtype closure)
+    // Strict Type alignment (Ontology subtype closure)
     let typeBonus = 0;
     if (preferredTypeIds.size > 0) {
       const matchesType = cand.types.some(t =>
         [...preferredTypeIds].some(pref => isSubtypeOrSame(liveGraph, t.id, pref)),
       );
-      typeBonus = matchesType ? 0.24 : -0.18;
+      cand.matchesPreferredType = matchesType;
+      typeBonus = matchesType ? 0.38 : cand.types.length > 0 ? -0.55 : -0.18;
+    }
+
+    // Location verification across `name + facets + description` (or verified GQL join)
+    let locationBonus = 0;
+    if (locationNeedles.length > 0) {
+      const locMatched =
+        cand.sources.has('gql') || matchesLocationNeedles(`${cand.name} ${fullContext}`, locationNeedles);
+      locationBonus = locMatched ? 0.32 : -0.42;
     }
 
     // Multi-space domain affinity (checks ALL touching spaceIds!)
@@ -530,19 +623,27 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     });
     const relevanceGate = Math.min(
       1,
-      Math.max(0.2, exactTitle || Math.max(titleOverlap, descOverlap, cand.vecScore, cand.gqlScore)),
+      Math.max(
+        0.2,
+        exactTitle ||
+          exactDistinctive ||
+          Math.max(titleOverlap, distinctiveOverlap, descOverlap, cand.vecScore, cand.gqlScore, cand.rerankScore),
+      ),
     );
     const priorBoost = 0.28 * relevanceGate * staticPrior;
 
     // Structural sentence-claim/headline penalty unless query explicitly asks for news/claims
-    const headlinePenalty = !allowHeadlines && isSentenceLikeHeadline(cand.name, cand.types) ? -0.45 : 0;
+    const headlinePenalty = !allowHeadlines && isSentenceLikeHeadline(cand.name, cand.types) ? -0.55 : 0;
 
     cand.score =
       baseRetrieval +
       0.38 * exactTitle +
+      0.34 * exactDistinctive +
+      0.42 * distinctiveOverlap +
       0.16 * titleOverlap +
-      0.06 * descOverlap +
+      0.08 * descOverlap +
       typeBonus +
+      locationBonus +
       affinityBonus +
       priorBoost +
       headlinePenalty;
@@ -552,27 +653,38 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
 
   scored.sort((a, b) => b.score - a.score);
 
-  // Optional selective cross-encoder rerank (only if caller provides Voyage API key)
-  let reranked = false;
-  let rankedPool = scored;
-  const rerankPlan: 'entity_lookup' | 'structured_graph' | 'semantic_discovery' =
-    intent.executionPlan === 'exact_lookup' ? 'entity_lookup' : intent.executionPlan;
+  // Strict type-aligned separation: when an explicit type constraint is active and we have
+  // enough verified type-matching entities, never let a mismatched type (e.g. `Los Angeles [City]`
+  // on `"restaurants in Los Angeles"`) outrank them.
+  let orderedPool = scored;
+  if (preferredTypeIds.size > 0) {
+    const aligned = scored.filter(c => c.matchesPreferredType);
+    if (aligned.length >= Math.min(3, limit)) {
+      const rest = scored.filter(c => !c.matchesPreferredType);
+      orderedPool = [...aligned, ...rest];
+    }
+  }
+
+  // Optional client-side selective cross-encoder rerank (fallback when Relay didn't rerank)
+  let reranked = serverReranked;
+  let rankedPool = orderedPool;
   if (
+    !serverReranked &&
     opts.voyageApiKey &&
     isVoyageRerankConfigured(opts.voyageApiKey) &&
-    scored.length >= 3 &&
+    orderedPool.length >= 3 &&
     shouldTriggerCrossEncoderRerank({
       query,
       executionPlan: rerankPlan,
       hasSoftQualifiers: intent.qualifierTokens.length > 0,
       hasNegation: ir.excludeTerms.length > 0,
-      topScores: scored.slice(0, 6).map(c => c.score),
+      topScores: orderedPool.slice(0, 6).map(c => c.score),
       elapsedMs: Math.round(performance.now() - t0),
     })
   ) {
-    const rerankInput = scored.slice(0, 24).map(c => ({
+    const rerankInput = orderedPool.slice(0, 24).map(c => ({
       ...c,
-      description: c.description ?? '',
+      description: [c.facets, c.description].filter(Boolean).join(' | '),
       primaryType: c.types[0]?.name || c.types[0]?.id || '',
       authorityViews: c.popularity,
     }));
@@ -585,7 +697,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     });
     if (ce && ce.length > 0) {
       reranked = true;
-      const byIdMap = new Map(scored.map(c => [c.id, c]));
+      const byIdMap = new Map(orderedPool.map(c => [c.id, c]));
       const reordered: CandidateAccumulator[] = [];
       for (const r of ce) {
         const orig = byIdMap.get(r.id);
@@ -594,7 +706,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
           reordered.push(orig);
         }
       }
-      rankedPool = [...reordered, ...scored.slice(24)];
+      rankedPool = [...reordered, ...orderedPool.slice(24)];
     }
   }
 
@@ -625,6 +737,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
       ...(snames.length > 0 ? { spaceNames: snames } : {}),
       name: c.name,
       ...(c.description ? { description: c.description } : {}),
+      ...(c.facets ? { facets: c.facets } : {}),
       ...(c.imageUrl ? { imageUrl: c.imageUrl } : {}),
       types: c.types,
       popularity: c.popularity,

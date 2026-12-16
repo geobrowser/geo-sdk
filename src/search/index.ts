@@ -37,9 +37,11 @@ export interface RelaySemanticHit {
   readonly spaceNames?: readonly string[];
   readonly name: string;
   readonly description?: string;
+  readonly facets?: string;
   readonly imageUrl?: string;
   readonly types?: ReadonlyArray<{ readonly id: string; readonly name?: string }>;
   readonly score?: number;
+  readonly rerankScore?: number;
   readonly ordinal?: number;
   readonly popularity?: number;
   readonly semanticSimilarity?: number;
@@ -56,6 +58,7 @@ interface RelaySearchWireHit {
   spaceName?: string | null;
   spaceNames?: string[];
   score?: number;
+  rerankScore?: number;
   ordinal?: number | null;
   lexicalScore?: number;
   vectorScore?: number;
@@ -63,6 +66,7 @@ interface RelaySearchWireHit {
   snippet?: string | null;
   name?: string | null;
   description?: string | null;
+  facets?: string | null;
   imageUrl?: string | null;
   typeIds?: string[];
   typeNames?: string[];
@@ -102,6 +106,8 @@ export async function queryRelaySemanticSearch(opts: {
   readonly vectorSpaceIds?: readonly string[];
   /** Demote long sentence-like news/claim headlines in lexical/typeahead results. */
   readonly suppressHeadlines?: boolean;
+  /** Request server-side top-24 `voyage-rerank-2.5-lite` cross-encoder reranking on Relay. */
+  readonly rerank?: boolean;
   readonly limit?: number;
   readonly typeId?: string;
   /** Optional multi-type filter (e.g. live Ontology subtype closure, up to 32 IDs). */
@@ -245,6 +251,7 @@ export async function queryRelaySemanticSearch(opts: {
       alignOntology: opts.alignOntology ?? true,
       ...(similarTo ? { similarToEntityId: similarTo } : {}),
       ...(opts.nameOnly ? { nameOnly: true } : {}),
+      ...(opts.rerank ? { rerank: true } : {}),
       ...(opts.mode === 'hybrid'
         ? { prefix: true, fuzzy: true, tiePrior: true }
         : opts.mode === 'bm25'
@@ -424,9 +431,13 @@ export async function queryRelaySemanticSearch(opts: {
           ...(allSpaceNames.length > 0 ? { spaceNames: allSpaceNames } : {}),
           name,
           description: (h.description || '').trim() || undefined,
+          facets: (h.facets || '').trim() || undefined,
           imageUrl: (h.imageUrl || '').trim() || undefined,
           types,
           score: isLexicalMode && chunks.length > 1 ? normLexScore : rawScore,
+          ...(typeof h.rerankScore === 'number' && Number.isFinite(h.rerankScore)
+            ? { rerankScore: h.rerankScore }
+            : {}),
           ordinal: typeof h.ordinal === 'number' ? h.ordinal : undefined,
           lexicalScore: lexRaw,
           vectorScore: vecRaw,
