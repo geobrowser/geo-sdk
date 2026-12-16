@@ -427,7 +427,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
           relayOrigin: opts.relayOrigin,
           relayToken: opts.relayToken,
           fetchImpl: opts.fetchImpl,
-          timeoutMs: waveTimeout,
+          timeoutMs: Math.min(waveTimeout, 950),
           signal: cancel.waveSignal,
         });
         if (!rows) return [] as RelaySemanticHit[];
@@ -560,10 +560,14 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
   const queryTokens = queryKey.split(' ').filter(t => t.length >= 2);
   const allowHeadlines = NEWS_CLAIM_QUERY_RE.test(query);
 
-  // Location verification needles and distinctive non-location / non-type entity-name tokens
-  // (e.g. `"Bestia"` in `"Bestia Los Angeles"` vs `"Los Angeles"` location phrase).
+  // Location & creator verification needles, plus distinctive entity-name tokens
+  // (e.g. `"Bestia"` in `"Bestia Los Angeles"`, excluding location/creator/type/verb tokens so
+  // `"films directed by Christopher Nolan"` doesn't falsely boost `"The Christophers"`).
   const locationNeedles = intent.locationPhrase ? buildLocationNeedles(intent.locationPhrase) : [];
   const locationTokenSet = new Set<string>(locationNeedles.flatMap(n => n.split(/\s+/).filter(t => t.length >= 2)));
+  const creatorNeedle = intent.creatorPhrase ? canonicalTitleKey(intent.creatorPhrase) : '';
+  const creatorTokens = creatorNeedle ? creatorNeedle.split(' ').filter(t => t.length >= 2) : [];
+  const creatorTokenSet = new Set<string>(creatorTokens);
   const typeTokenSet = new Set<string>(
     reconciledTypes.flatMap(t =>
       canonicalTitleKey(t.name)
@@ -571,11 +575,30 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
         .filter(w => w.length >= 2),
     ),
   );
+  const STRUCTURAL_STOP = new Set([
+    'in',
+    'at',
+    'of',
+    'by',
+    'for',
+    'the',
+    'best',
+    'top',
+    'near',
+    'directed',
+    'written',
+    'authored',
+    'created',
+    'painted',
+    'composed',
+    'developed',
+    'founded',
+    'published',
+    'made',
+    'produced',
+  ]);
   const distinctiveTokens = queryTokens.filter(
-    t =>
-      !locationTokenSet.has(t) &&
-      !typeTokenSet.has(t) &&
-      !['in', 'at', 'of', 'by', 'for', 'the', 'best', 'top', 'near'].includes(t),
+    t => !locationTokenSet.has(t) && !creatorTokenSet.has(t) && !typeTokenSet.has(t) && !STRUCTURAL_STOP.has(t),
   );
   const distinctiveKey = distinctiveTokens.join(' ');
 
@@ -622,6 +645,17 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
       locationBonus = locMatched ? 0.32 : -0.42;
     }
 
+    // Creator verification across `facets + description` (or verified GQL join)
+    let creatorBonus = 0;
+    if (creatorNeedle) {
+      const ctxKey = canonicalTitleKey(fullContext);
+      const creatorMatched =
+        cand.sources.has('gql') ||
+        ctxKey.includes(creatorNeedle) ||
+        (creatorTokens.length >= 2 && creatorTokens.every(tok => ctxKey.includes(tok)));
+      creatorBonus = creatorMatched ? 0.36 : -0.42;
+    }
+
     // Multi-space domain affinity (checks ALL touching spaceIds!)
     const spaceList = [...cand.spaceIds];
     const affinityBonus =
@@ -660,6 +694,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
       0.08 * descOverlap +
       typeBonus +
       locationBonus +
+      creatorBonus +
       affinityBonus +
       priorBoost +
       headlinePenalty;
