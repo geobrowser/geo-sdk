@@ -18,6 +18,7 @@ import {
   SURNAME_PARTICLES,
   stemEnglishWord,
   titleCaseName,
+  UNAMBIGUOUS_GEO_ABBR,
 } from './lexicon.js';
 import type { CreatorVerb, DynamicOntologyIndex, IndexedOntologyType } from './ontology.js';
 
@@ -451,6 +452,35 @@ export function parseNaturalLanguageIntent(rawQuery: string, ontology: DynamicOn
     const w = headNormWords[i]!;
     if (w.length < 2 || SUPERLATIVE_AND_FILLER_WORDS.has(w)) continue;
     qualifierTokens.push(w);
+  }
+  // 0ms leading/trailing unambiguous geo-abbreviation extraction ("LA restaurants", "NYC sushi",
+  // "SF coffee shops", "Vegas hotels", "restaurants LA"). Guards `"la"`/`"us"` so mixed-case
+  // titles like `"La La Land"` or `"La Traviata"` stay untouched unless a type matched or uppercase.
+  if (!locationPhrase && qualifierTokens.length >= 1) {
+    const rawHeadWords = headSegment.split(/\s+/).filter(Boolean);
+    const firstQ = qualifierTokens[0] ?? '';
+    const lastQ = qualifierTokens[qualifierTokens.length - 1] ?? '';
+    const canMatchAbbr = (tok: string, isEdgeUpper: boolean): string | undefined => {
+      const expanded = UNAMBIGUOUS_GEO_ABBR[tok];
+      if (!expanded) return undefined;
+      if (tok === 'la') {
+        if (matchedTypes.length === 0 && !isEdgeUpper) return undefined;
+        if (qualifierTokens.length >= 2 && qualifierTokens.every(q => q === 'la')) return undefined;
+      }
+      if (tok === 'us' && matchedTypes.length === 0 && !isEdgeUpper) return undefined;
+      return expanded;
+    };
+    const firstUpper = rawHeadWords[0] === firstQ.toUpperCase();
+    const lastUpper = rawHeadWords[rawHeadWords.length - 1] === lastQ.toUpperCase();
+    const leadLoc = canMatchAbbr(firstQ, firstUpper);
+    const trailLoc = !leadLoc ? canMatchAbbr(lastQ, lastUpper) : undefined;
+    if (leadLoc) {
+      locationPhrase = leadLoc;
+      qualifierTokens.shift();
+    } else if (trailLoc) {
+      locationPhrase = trailLoc;
+      qualifierTokens.pop();
+    }
   }
   // 0ms particle-surname pre-nominal creator extraction ("Van Gogh famous paintings", "Da Vinci paintings",
   // "De Niro movies", "Le Corbusier buildings") — skips Hop-0 RPC stall completely!

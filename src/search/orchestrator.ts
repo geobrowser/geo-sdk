@@ -324,7 +324,17 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
 
   // Wave 1: Unified global `mode: 'hybrid'` on `chi` (BM25 + 2-hop facets + 512d Voyage-4 RaBitQ
   // in 1 RTT; Relay fails open transparently to main cluster if `chi` has 0 vector hits).
-  const hybridQuery = ir.semanticQuery.trim() || intent.coreSearchQuery.trim() || query;
+  // When a geo abbreviation was canonicalized (e.g. `"LA restaurants"` -> `locationPhrase = "Los Angeles"`),
+  // send the canonicalized location query to BOTH waves so BM25 doesn't match the article `"La"`.
+  const canonicalLocPhrase = intent.locationPhrase ? normalizeLocationSync(intent.locationPhrase).canonicalName : '';
+  const queryHasCanonicalLoc = !canonicalLocPhrase || query.toLowerCase().includes(canonicalLocPhrase.toLowerCase());
+  const expandedQuery = queryHasCanonicalLoc
+    ? query
+    : [intent.qualifierPhrase, reconciledTypes[0]?.name ?? '', canonicalLocPhrase].filter(Boolean).join(' ').trim() ||
+      query;
+  const hybridQuery = queryHasCanonicalLoc
+    ? ir.semanticQuery.trim() || intent.coreSearchQuery.trim() || query
+    : expandedQuery;
   const hybridPromises: Array<Promise<RelaySemanticHit[]>> = [];
   if (pushdownTypeIds.length > 0) {
     hybridPromises.push(
@@ -343,7 +353,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
   hybridPromises.push(
     queryRelaySemanticSearch({
       ...commonRelay,
-      query,
+      query: expandedQuery,
       mode: 'hybrid',
       ...(isScoped ? { spaceIds: explicitSpaces } : {}),
       rerank: wantServerRerank && pushdownTypeIds.length === 0,
@@ -642,7 +652,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     if (locationNeedles.length > 0) {
       const locMatched =
         cand.sources.has('gql') || matchesLocationNeedles(`${cand.name} ${fullContext}`, locationNeedles);
-      locationBonus = locMatched ? 0.32 : -0.42;
+      locationBonus = locMatched ? 0.48 : -0.68;
     }
 
     // Creator verification across `facets + description` (or verified GQL join)
