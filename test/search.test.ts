@@ -2104,4 +2104,208 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
     expect(retryQueries).toEqual(['nba', 'NBA teams']);
     expect(retryHits[0]?.name).toBe('Los Angeles Lakers');
   });
+
+  test('local nyc routing, newly piped domain synonyms, geo-Space location facets, dedup & GQL SYS.Name recovery', async () => {
+    const museumsSpace = '3067e6dc3e64421c98b4574cbc867160';
+    const londonSpace = '502ef985a6f7483ebf8475839b41ab7b';
+    const destSpace = 'c2d13cbc02194d658ed4814d33b7d0f9';
+    const metRemoteSpace = 'db2f6a0f22f044549532247d70b3b41e';
+    const wikidataPeopleRemote = '5d78d204111141118111111111111111';
+    const filmSpace = 'd68071c3085342eda21d5eaccf788acf';
+    const medicineSpace = '2b3c0fbd47b34620be1279933c12c748';
+    const schoolsSpace = 'cb010bc0aaec4aaa90962a73906e37c7';
+    const weatherSpace = '6c11bdd4ce1148898286c3d3cef84054';
+    const earthScienceSpace = '83153ff519c246629c96b08b4435f3f7';
+    const usPoliticsSpace = '4582fbbee28a16589154f7e36f1ee3c5';
+    const museumType = 'aa4dc73aaee541ecbe9f4dbdfb5cfb87';
+    const filmType = '480ccfa96dc24de58bdac5f3bcfbd257';
+    const schoolType = 'c347c7ee2cd04eb1b0a655ec21e7598e';
+    const clinicalTrialType = '4bd7d40c7c64426ca5c45c1ee8063c02';
+    const tropicalCycloneType = 'b22b87e0ec4941a98d81db9b57117ffd';
+    const earthquakeType = '6ba17485b45f44acb5992f259f5a37d2';
+    const politicianType = '0b9c6107457c4bbfbdce842ca11023d0';
+    const directorProp = 'f0a7c7e7972c4854854e2efd9dc56e56';
+
+    const graph = buildLiveOntologyGraph({
+      types: [
+        { id: museumType, name: 'Museum', spaceIds: [museumsSpace, metRemoteSpace] },
+        { id: filmType, name: 'Film', spaceIds: [filmSpace] },
+        { id: schoolType, name: 'School' },
+        { id: clinicalTrialType, name: 'Clinical trial' },
+        { id: tropicalCycloneType, name: 'Tropical cyclone' },
+        { id: earthquakeType, name: 'Earthquake' },
+        { id: politicianType, name: 'Politician' },
+      ],
+      subtypeEdges: [],
+      properties: [
+        { id: directorProp, name: 'Director', valueType: 'reference' },
+        { id: 'b42138d068d74bd7ad166f3a0b728076', name: 'Wikipedia views', valueType: 'integer' },
+      ],
+      spaces: [
+        { id: museumsSpace, name: 'Museums' },
+        { id: londonSpace, name: 'London' },
+        { id: destSpace, name: 'Destinations' },
+        { id: metRemoteSpace, name: 'Metropolitan Museum of Art' },
+        { id: wikidataPeopleRemote, name: 'Notable People (Wikidata)' },
+        { id: filmSpace, name: 'Film' },
+        { id: medicineSpace, name: 'Medicine' },
+        { id: schoolsSpace, name: 'Schools' },
+        { id: weatherSpace, name: 'Weather' },
+        { id: earthScienceSpace, name: 'Earth Science' },
+        { id: usPoliticsSpace, name: 'US Politics' },
+      ],
+    });
+    const ontology = buildOntologyIndexFromLiveGraph(graph);
+
+    // 1. selectRelevantSpaces excludes remote bulk museum datasets (`Met`) & keeps local curated Spaces
+    const museumIntent = parseNaturalLanguageIntent('museums in London', ontology);
+    const museumRoute = selectRelevantSpaces({
+      normalizedQuery: 'museums in London',
+      intent: museumIntent,
+      reconciledTypes: museumIntent.matchedTypes,
+      ontology,
+      liveGraph: graph,
+    });
+    expect(museumRoute.spaceIds).toContain(museumsSpace);
+    expect(museumRoute.spaceIds).toContain(londonSpace);
+    expect(museumRoute.spaceIds).not.toContain(metRemoteSpace);
+
+    // 2. selectTraversalSpaces stays compact and excludes `(Wikidata)` remote datasets
+    const filmIntent = parseNaturalLanguageIntent('films directed by Christopher Nolan', ontology);
+    const trav = selectTraversalSpaces({
+      initialSpaces: [filmSpace, wikidataPeopleRemote],
+      intent: filmIntent,
+      liveGraph: graph,
+    });
+    expect(trav).toContain(filmSpace);
+    expect(trav).toContain('3ce24d0671434d1a849b854502fe29dd'); // canonical local People hub
+    expect(trav).not.toContain(wikidataPeopleRemote);
+
+    // 3. Newly piped domain synonyms route cleanly to their curated nyc Spaces
+    for (const [q, expectedSpace] of [
+      ['private schools in California', schoolsSpace],
+      ['phase 3 clinical trials for cancer', medicineSpace],
+      ['Category 5 Atlantic hurricanes', weatherSpace],
+      ['major earthquakes in Japan', earthScienceSpace],
+      ['US senators from California', usPoliticsSpace],
+    ] as const) {
+      const it = parseNaturalLanguageIntent(q, ontology);
+      const rt = selectRelevantSpaces({
+        normalizedQuery: q,
+        intent: it,
+        reconciledTypes: it.matchedTypes,
+        ontology,
+        liveGraph: graph,
+      });
+      expect(rt.spaceIds).toContain(expectedSpace);
+    }
+
+    // 4. Geo-Space location matching + synthesized `In:` facet + same-type duplicate collapse
+    const londonRes = await smartSearch({
+      query: 'museums in London',
+      liveGraph: graph,
+      relayToken: 'test-token',
+      fetchImpl: (async (url, init) => {
+        const u = String(url);
+        if (u.endsWith('/v1/knowledge/query')) {
+          return new Response(JSON.stringify({ ok: true, rows: [] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        const body = JSON.parse(String(init?.body ?? '{}')) as { mode?: string };
+        if (body.mode === 'hybrid') {
+          return new Response(
+            JSON.stringify({
+              results: [
+                {
+                  id: '11111111111141118111111111111111',
+                  spaceId: londonSpace,
+                  spaceName: 'London',
+                  name: 'Natural History Museum, London',
+                  description: 'Romanesque Revival museum.',
+                  typeIds: [museumType],
+                  typeNames: ['Museum'],
+                  score: 0.9,
+                },
+                {
+                  id: '22222222222242228222222222222222',
+                  spaceId: destSpace,
+                  spaceName: 'Destinations',
+                  name: 'Natural History Museum, London',
+                  typeIds: [museumType],
+                  typeNames: ['Museum'],
+                  score: 0.85,
+                },
+                {
+                  id: '33333333333343338333333333333333',
+                  spaceId: londonSpace,
+                  spaceName: 'London',
+                  name: 'Tate Modern',
+                  description: 'Bankside power station contemporary art museum.',
+                  typeIds: [museumType],
+                  typeNames: ['Museum'],
+                  score: 0.82,
+                },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return new Response(JSON.stringify({ results: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }) as typeof fetch,
+    });
+    expect(londonRes.results.filter(r => r.name === 'Natural History Museum, London').length).toBe(1);
+    const tate = londonRes.results.find(r => r.name === 'Tate Modern');
+    expect(tate?.facets).toContain('In: London');
+
+    // 5. GQL canonical SYS.Name & Wikipedia views override BM25 description-as-title snippet
+    const nolanRes = await smartSearch({
+      query: 'films directed by Christopher Nolan',
+      liveGraph: graph,
+      relayToken: 'test-token',
+      fetchImpl: (async (url) => {
+        const u = String(url);
+        if (u.endsWith('/v1/knowledge/query')) {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              rows: [
+                {
+                  entityId: '44444444444444448444444444444444',
+                  sourceSpace: filmSpace,
+                  p00: 'Inception',
+                  p01: '2010 film directed by Christopher Nolan',
+                  p02: 3500000,
+                },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                id: '44444444444444448444444444444444',
+                spaceId: filmSpace,
+                spaceName: 'Film',
+                name: '2010 film directed by Christopher Nolan',
+                description: '2010 film directed by Christopher Nolan',
+                typeIds: [filmType],
+                typeNames: ['Film'],
+                score: 0.9,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }) as typeof fetch,
+    });
+    expect(nolanRes.results[0]?.name).toBe('Inception');
+    expect(nolanRes.results[0]?.popularity).toBe(3500000);
+  });
 });

@@ -28,9 +28,37 @@ const RAW_BULK_DATASET_IDS = new Set<string>([
   'a6a2dd0c88854c279b43b10f33cd37de', // Wikidata
   'ac75b4f3de5f44a285a2ea15bea0c12a', // osm.space
   '63cc298e9086414aaa7c6c67e71be06c', // Wikidata Film & TV (remote sjc dataset; curated Film/TV Spaces live on nyc)
+  // Remote bulk museum-artwork collection datasets on chi (curated Museums & Visual Art live on nyc):
+  '26ff37582c6140b98a9d7e8a2d3fb66d', // World Art
+  'db2f6a0f22f044549532247d70b3b41e', // Metropolitan Museum of Art
+  '843e9f99e6af46d9965f411b81b54e2f', // Rijksmuseum Collection
+  '1bd9f6d0ca2040e0a574491a297183f4', // Museum of Modern Art (MoMA)
+  '164e251397ae48608ab0f3ebc0f02183', // SMK — National Gallery of Denmark
+  'f852b57b98454597b3348daf472a29d6', // National Gallery of Art (NGA)
+  'e6be67227418494891607a6ba0fdf629', // Art Institute of Chicago
+  'd623c0fe0a3841178d8c09229daaa768', // Cleveland Museum of Art
+  '5aa0f95ae8404413be1e365e58435fd3', // Smithsonian Open Access Collection
+  'e7f0c1ce3efb450690574825e9d6fe2b', // Met Costume Institute
 ]);
 
-const REMOTE_BULK_DATASET_NAME_RE = /^(?:wikidata\b|openstreetmap\b|wri\s+power\s+plants\b)/i;
+/**
+ * Curated `nyc` Space routes for newly promoted domain types whose live Ontology `typeRoutes`
+ * haven't been backfilled yet (plus multi-Space hubs like `US Law` and `US Politics`).
+ */
+const CURATED_TYPE_FALLBACK_SPACES: Readonly<Record<string, readonly string[]>> = {
+  ae3e7984ca754eceb24def861dd5e498: ['2b3c0fbd47b34620be1279933c12c748', '52c7ae149838b6d47ce0f3b2a5974546'], // Medication -> Medicine, Health
+  '4bd7d40c7c64426ca5c45c1ee8063c02': ['2b3c0fbd47b34620be1279933c12c748', '52c7ae149838b6d47ce0f3b2a5974546'], // Clinical trial -> Medicine, Health
+  '0462dc9c94aa4d29bb87a965e398d092': ['2b3c0fbd47b34620be1279933c12c748', '52c7ae149838b6d47ce0f3b2a5974546'], // Symptom -> Medicine, Health
+  b22b87e0ec4941a98d81db9b57117ffd: ['6c11bdd4ce1148898286c3d3cef84054'], // Tropical cyclone -> Weather
+  '6ba17485b45f44acb5992f259f5a37d2': ['83153ff519c246629c96b08b4435f3f7'], // Earthquake -> Earth Science
+  c347c7ee2cd04eb1b0a655ec21e7598e: ['cb010bc0aaec4aaa90962a73906e37c7', 'ec349623f33236aee13c12dcd629ee81'], // School -> Schools, Education
+  '29b322d0aa954f0b880d1a2dab4a3a54': ['6f76b05083a84af4adcd0a91b5b28278', 'b103705b831e4d56bc00352193134248'], // Funder -> Research Funding, Science
+  c4ee9fa40486495791a8ea17dafc75f1: ['a178b82556fc4ffc952625294633d3b8', '656f94632d0a419e92be9752d962e49f'], // Court case -> Law, US Law
+  '0b9c6107457c4bbfbdce842ca11023d0': ['184bb77757b149bea9c8104914c98bbd', '4582fbbee28a16589154f7e36f1ee3c5'], // Politician -> Politics, US Politics
+};
+
+const REMOTE_BULK_DATASET_NAME_RE =
+  /(?:^|\()wikidata\b|\bopenstreetmap\b|\bwri\s+(?:global\s+)?power\s+plants?\b|\bmusicbrainz\b|\btvmaze\b|\bopen\s+library\b|\bproject\s+gutenberg\b|\bstandard\s+ebooks\b|\bopenalex\b|\bsec\s+edgar\b|\bresearch\s+organization\s+registry\b|\bnces\b|\bstatsbomb\b|\bcricsheet\b|\bfda\s+approved\s+drugs\b|\bhuman\s+(?:phenotype|disease)\s+ontology\b|\bclinical\s+trials\b|\bgeonames\b|\bnasa\s+exoplanets\b|\bnoaa\s+ibtracs\b|\busgs\s+earthquakes\b|\bourairports\b|\bopenflights\b|\bfec\s+candidates\b|\bmit\s+election\s+lab\b|\bcollege\s+scorecard\b|\bopenstates\b|\bcongress\s+legislators\b|\bnfl\s+nflverse\b|\bmlb\s+lahman\b/i;
 
 const ROUTER_STOPWORDS = new Set<string>([
   'a', 'an', 'the', 'in', 'on', 'at', 'of', 'for', 'to', 'by', 'from', 'with', 'about', 'into',
@@ -128,10 +156,13 @@ function addScore(
   rawId: string,
   delta: number,
   reason: string,
+  liveGraph?: LiveOntologyGraph | null,
 ): void {
   if (!isValidHexId(rawId) || delta <= 0) return;
   const sid = normalizeHexId(rawId);
   if (RAW_BULK_DATASET_IDS.has(sid)) return;
+  const name = liveGraph?.spaceById.get(sid)?.name ?? '';
+  if (name && REMOTE_BULK_DATASET_NAME_RE.test(name)) return;
   const cur = scores.get(sid);
   if (cur) {
     cur.score += delta;
@@ -169,12 +200,20 @@ export function selectRelevantSpaces(opts: {
   let directTypeRouteCount = 0;
   for (const t of reconciledTypes) {
     const directBoosted = new Set<string>();
+    for (const sid of CURATED_TYPE_FALLBACK_SPACES[t.id] ?? []) {
+      if (!isValidHexId(sid)) continue;
+      const norm = normalizeHexId(sid);
+      if (directBoosted.has(norm)) continue;
+      directBoosted.add(norm);
+      addScore(scores, norm, 4.4, `curatedType:${t.name}`, liveGraph);
+      directTypeRouteCount++;
+    }
     for (const sid of t.primarySpaceIds) {
       if (!isValidHexId(sid)) continue;
       const norm = normalizeHexId(sid);
       if (directBoosted.has(norm)) continue;
       directBoosted.add(norm);
-      addScore(scores, norm, 4.2, `primaryType:${t.name}`);
+      addScore(scores, norm, 4.2, `primaryType:${t.name}`, liveGraph);
       directTypeRouteCount++;
     }
     for (const sid of liveGraph?.typeSpaceIdsById.get(t.id) ?? []) {
@@ -182,7 +221,7 @@ export function selectRelevantSpaces(opts: {
       const norm = normalizeHexId(sid);
       if (directBoosted.has(norm)) continue;
       directBoosted.add(norm);
-      addScore(scores, norm, 3.6, `typeRoute:${t.name}`);
+      addScore(scores, norm, 3.6, `typeRoute:${t.name}`, liveGraph);
       directTypeRouteCount++;
     }
     for (const sid of t.spaceIds) {
@@ -190,7 +229,7 @@ export function selectRelevantSpaces(opts: {
       const norm = normalizeHexId(sid);
       if (directBoosted.has(norm)) continue;
       directBoosted.add(norm);
-      addScore(scores, norm, 3.0, `typeSpace:${t.name}`);
+      addScore(scores, norm, 3.0, `typeSpace:${t.name}`, liveGraph);
       directTypeRouteCount++;
     }
     if (liveGraph) {
@@ -198,7 +237,7 @@ export function selectRelevantSpaces(opts: {
       for (const subId of subClosure.slice(1, 16)) {
         for (const sid of liveGraph.typeSpaceIdsById.get(subId) ?? []) {
           if (isValidHexId(sid) && directBoosted.has(normalizeHexId(sid))) continue;
-          addScore(scores, sid, 1.8, `subtypeRoute:${t.name}`);
+          addScore(scores, sid, 1.8, `subtypeRoute:${t.name}`, liveGraph);
         }
       }
       if (directTypeRouteCount === 0) {
@@ -206,7 +245,7 @@ export function selectRelevantSpaces(opts: {
         for (const supId of supClosure.slice(1, 6)) {
           for (const sid of liveGraph.typeSpaceIdsById.get(supId) ?? []) {
             if (isValidHexId(sid) && directBoosted.has(normalizeHexId(sid))) continue;
-            addScore(scores, sid, 2.4, `supertypeRoute:${t.name}`);
+            addScore(scores, sid, 2.4, `supertypeRoute:${t.name}`, liveGraph);
           }
         }
       }
@@ -242,7 +281,8 @@ export function selectRelevantSpaces(opts: {
       }
     }
 
-    const VENUE_HUB_TYPE_RE = /^(?:hotel|restaurant|bar|cafe|coffee shop|landmark|attraction|museum|park|beach|destination|neighborhood|temple|shrine|monument)$/i;
+    const VENUE_HUB_TYPE_RE =
+      /^(?:hotel|restaurant|bar|cafe|coffee shop|landmark|attraction|museum|park|beach|destination|neighborhood|temple|shrine|monument|sacred site)$/i;
     const wantsVenueHub = reconciledTypes.some(t => VENUE_HUB_TYPE_RE.test(t.name.trim()));
     const targetTypeNameForms = new Set<string>();
     for (const t of reconciledTypes) {
@@ -335,10 +375,24 @@ export function selectRelevantSpaces(opts: {
   };
 }
 
+/** Canonical local `nyc` cross-Space join hubs for GQL traversal (never remote dataset shards). */
+const CANONICAL_GEO_JOIN_HUBS = [
+  '84a679ce188f061ac9a92380bac2bab5', // Places
+  'c2d13cbc02194d658ed4814d33b7d0f9', // Destinations
+  '89bd89bf28ff8a0963faf92a8c905e20', // World Affairs (Countries)
+] as const;
+
+const CANONICAL_CREATOR_JOIN_HUBS = [
+  '3ce24d0671434d1a849b854502fe29dd', // People
+  'ea8fbb174ae74ec5a4710db0143e2527', // Organizations
+  '0008d0569b9346078749c325fbe8103b', // Companies
+] as const;
+
 /**
- * Builds the expanded cross-Space set for ISO GQL graph traversal: starts from the initial
- * relevant Spaces and adds cross-Space join target Spaces (Places/Cities/People/Organizations +
- * any Spaces observed on initial seed entities), up to Relay's 32-Space ceiling.
+ * Builds a compact, local-`nyc` cross-Space set for ISO GQL graph traversal: starts from the
+ * top initial relevant Spaces (capped so GQL never fans out across 16 unrelated giant Spaces and
+ * trips `ResourceExhausted`) and adds only the canonical local join target hubs needed for
+ * location or creator edges, plus any Spaces observed on initial seed entities.
  */
 export function selectTraversalSpaces(opts: {
   readonly initialSpaces: readonly string[];
@@ -347,7 +401,7 @@ export function selectTraversalSpaces(opts: {
   readonly seedSpaceIds?: readonly string[];
   readonly maxSpaces?: number;
 }): string[] {
-  const maxSpaces = Math.max(1, Math.min(MAX_ROUTED_SPACES, opts.maxSpaces ?? MAX_ROUTED_SPACES));
+  const maxSpaces = Math.max(1, Math.min(MAX_ROUTED_SPACES, opts.maxSpaces ?? 10));
   const out: string[] = [];
   const seen = new Set<string>();
   const push = (raw: string | undefined) => {
@@ -359,18 +413,14 @@ export function selectTraversalSpaces(opts: {
     out.push(norm);
   };
 
-  for (const sid of opts.initialSpaces) push(sid);
+  for (const sid of opts.initialSpaces.slice(0, 6)) push(sid);
   for (const sid of opts.seedSpaceIds ?? []) push(sid);
 
-  if (opts.liveGraph) {
-    const joinPhrases: string[] = [];
-    if (opts.intent.locationPhrase) joinPhrases.push('city', 'place', 'country', 'region');
-    if (opts.intent.creatorPhrase) joinPhrases.push('person', 'artist', 'author', 'organization');
-    for (const phrase of joinPhrases) {
-      for (const tid of opts.liveGraph.typeIdsByPhrase.get(phrase) ?? []) {
-        for (const sid of opts.liveGraph.typeSpaceIdsById.get(tid) ?? []) push(sid);
-      }
-    }
+  if (opts.intent.locationPhrase) {
+    for (const hub of CANONICAL_GEO_JOIN_HUBS) push(hub);
+  }
+  if (opts.intent.creatorPhrase) {
+    for (const hub of CANONICAL_CREATOR_JOIN_HUBS) push(hub);
   }
 
   return out.slice(0, maxSpaces);

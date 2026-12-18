@@ -259,7 +259,12 @@ function matchesLocationNeedles(candidateText: string, needles: readonly string[
  * with `In: Salta, Argentina`) cannot falsely pass via its own title.
  */
 function matchesCandidateLocation(
-  cand: { readonly name: string; readonly facets?: string; readonly description?: string },
+  cand: {
+    readonly name: string;
+    readonly facets?: string;
+    readonly description?: string;
+    readonly spaceNames?: ReadonlySet<string> | readonly string[];
+  },
   needles: readonly string[],
 ): boolean {
   if (needles.length === 0) return false;
@@ -267,7 +272,8 @@ function matchesCandidateLocation(
   if (inClause) {
     return matchesLocationNeedles(`${inClause} ${cand.description ?? ''}`, needles);
   }
-  return matchesLocationNeedles(`${cand.name} ${cand.facets ?? ''} ${cand.description ?? ''}`, needles);
+  const spaceContext = cand.spaceNames ? [...cand.spaceNames].join(' ') : '';
+  return matchesLocationNeedles(`${cand.name} ${cand.facets ?? ''} ${cand.description ?? ''} ${spaceContext}`, needles);
 }
 
 const SPACE_QUERY_RE = /\b(?:space|spaces|workspace|workspaces|community|communities)\b/i;
@@ -277,8 +283,25 @@ const META_LIST_TITLE_RE =
   /(?:^list of\b|\bin chronological order\b|\bdiscography\b|\bfilmography\b|\bbibliography\b|\bvideography\b)/i;
 const WIKIMEDIA_STUB_DESC_RE = /^wikimedia\s+(?:list|disambiguation|category|template)/i;
 const SYSTEM_SPACE_DESC_RE = /^system entity for space\b/i;
+const WIKIDATA_WORK_DESC_TITLE_RE =
+  /^(?:19|20)\d{2}\s+(?:[a-z0-9'-]+\s+){0,5}(?:film|movie|album|song|book|novel|series|game|episode|documentary)\s+(?:by|directed\s+by|written\s+by)\b/i;
+const WIKIDATA_PLACE_DESC_TITLE_RE =
+  /^(?:[a-z'-]+\s+){0,3}(?:building|museum|gallery|restaurant|hotel|park|church|cathedral|palace|monument|attraction|landmark|venue|school|university|hospital|company|organization|film|movie|book|album|song)\s+(?:in|of|at|from)\s+/i;
+
+function isDescriptionAsTitleStub(name: string, description?: string, popularity = 0): boolean {
+  const trimmed = name.trim();
+  if (!trimmed) return false;
+  if (WIKIDATA_WORK_DESC_TITLE_RE.test(trimmed)) return true;
+  if (!description?.trim() && popularity === 0 && trimmed.endsWith('.') && WIKIDATA_PLACE_DESC_TITLE_RE.test(trimmed)) {
+    return true;
+  }
+  return false;
+}
+
 const CAFE_FALLBACK_CUE_RE =
   /\b(?:coffee|caf[eé]s?|espresso|roaster(?:y|ies)?|bakery|tea\s*house|matcha|pastry|latte|bistro)\b/i;
+const SACRED_FALLBACK_CUE_RE =
+  /\b(?:temple|shrine|taisha|dera|ji\b|mosque|cathedral|church|basilica|synagogue|monastery|pagoda|sanctuary|sacred)\b/i;
 const SUBJECTIVE_RERANK_CUE_RE =
   /\b(?:cozy|romantic|peaceful|quiet|tranquil|underrated|hidden\s+gem|boutique|family|families|kids|mind[- ]?bending|psychological|relaxing|ambient|scenic|historic|gothic|brutalist|cheap|budget|affordable|luxury|michelin|open[- ]?source|female|women|classic|best\s+for|rainy|similar|alternatives?|without|except|excluding|not\s+in|not\s+touristy)\b/i;
 
@@ -434,10 +457,23 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
   // while requiring a coffee/cafe/bakery cue on `Restaurant`-only hits so pizzerias never sneak in.
   const primaryCafeId =
     reconciledTypes.length === 1 && reconciledTypes[0]?.name.toLowerCase() === 'cafe' ? reconciledTypes[0].id : null;
+  const wantsSacredPlace =
+    reconciledTypes.some(t => t.name.toLowerCase() === 'sacred site') ||
+    (reconciledTypes.some(t => t.name.toLowerCase() === 'landmark') && SACRED_FALLBACK_CUE_RE.test(normalizedQuery));
   let pushdownInputTypes = reconciledTypes;
   if (primaryCafeId) {
     const restType = ontology.typesByPhrase.get('restaurant')?.[0];
-    if (restType) pushdownInputTypes = [...reconciledTypes, restType];
+    if (restType) pushdownInputTypes = [...pushdownInputTypes, restType];
+  }
+  if (wantsSacredPlace) {
+    const seenIds = new Set(pushdownInputTypes.map(t => t.id));
+    for (const extraPhrase of ['sacred site', 'landmark', 'building']) {
+      const extraType = ontology.typesByPhrase.get(extraPhrase)?.[0];
+      if (extraType && !seenIds.has(extraType.id)) {
+        seenIds.add(extraType.id);
+        pushdownInputTypes = [...pushdownInputTypes, extraType];
+      }
+    }
   }
   const pushdownTypeIds = expandPushdownTypeIds(liveGraph, pushdownInputTypes, 24);
   const preferredTypeIds = new Set<string>(reconciledTypes.map(t => t.id));
@@ -786,8 +822,13 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     // cross-Space join neighborhood (Places/Cities/People/Organizations, up to 16 Spaces on `nyc`)
     // so edges crossing Spaces are traversed freely.
     const isPureTemporalScan = !intent.locationPhrase && !intent.creatorPhrase && Boolean(intent.yearRange);
+    const curatedPrimaryOwner = spaceRoute.spaceIds.slice(0, 1);
     const primaryOwnerSpaces =
-      targetType.primarySpaceIds.length > 0 ? targetType.primarySpaceIds.slice(0, 1) : routedTypeSpaces.slice(0, 1);
+      curatedPrimaryOwner.length > 0
+        ? curatedPrimaryOwner
+        : targetType.primarySpaceIds.length > 0
+          ? targetType.primarySpaceIds.slice(0, 1)
+          : routedTypeSpaces.slice(0, 1);
     const gqlSpaces = isPureTemporalScan
       ? [...new Set(isScoped ? explicitSpaces : primaryOwnerSpaces)]
       : selectTraversalSpaces({
@@ -798,7 +839,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
               : routedTypeSpaces,
           intent,
           liveGraph,
-          maxSpaces: 16,
+          maxSpaces: 10,
         });
     if (gqlSpaces.length === 0) return [];
 
@@ -817,7 +858,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     };
 
     const settled = await Promise.all(
-      plans.slice(0, 2).map(async plan => {
+      plans.slice(0, 2).map(async (plan, planIdx) => {
         const rows = await executeRelaySearchGql({
           compiled: plan,
           spaceIds: gqlSpaces,
@@ -828,6 +869,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
           signal: cancel.waveSignal,
         });
         if (!rows) return [] as RelaySemanticHit[];
+        const authPropId = plan.targetType.authorityPropId;
         return rows
           .map((r): RelaySemanticHit | null => {
             const name = readCellText(r.cells[SYS.Name]);
@@ -838,6 +880,8 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
               (yearProp ? readCellText(r.cells[yearProp]) : '');
             const yrMatch = /\b((?:1\d|20)\d{2})\b/.exec(rawDate);
             const facets = yrMatch?.[1] ? `Year: ${yrMatch[1]}` : undefined;
+            const rawPop = authPropId ? Number(readCellText(r.cells[authPropId])) : 0;
+            const popularity = Number.isFinite(rawPop) && rawPop > 0 ? rawPop : 0;
             return {
               id: r.entityId,
               space: r.sourceSpace,
@@ -846,13 +890,15 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
               description,
               ...(facets ? { facets } : {}),
               types: [{ id: targetType.id, name: targetType.name }],
-              popularity: 0,
-              score: 1.0,
+              popularity,
+              score: planIdx === 0 ? 1.0 : 0.72,
             };
           })
           .filter((x): x is RelaySemanticHit => x !== null);
       }),
     );
+    const primaryHits = settled[0] ?? [];
+    if (primaryHits.length >= Math.min(limit, 6)) return primaryHits;
     return settled.flat();
   })();
 
@@ -901,13 +947,14 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
           (earlyCreatorTokens.length >= 2 && earlyCreatorTokens.every(tok => ctxKey.includes(tok)));
         if (!cOk) continue;
       }
+      if (isDescriptionAsTitleStub(h.name, h.description, h.popularity ?? 0)) continue;
       if (intent.yearRange && evaluateYearMatch(h.facets, h.name, h.description, intent.yearRange) !== 'match') {
         continue;
       }
       seenVerified.add(h.id);
       if (seenVerified.size >= Math.min(5, limit)) break;
     }
-    if (seenVerified.size >= Math.min(5, limit) && intent.sortIntent !== 'newest') {
+    if (seenVerified.size >= Math.min(5, limit) && intent.sortIntent !== 'newest' && !earlyCreatorNeedle) {
       cancel.completeWaves();
     } else {
       const elapsed = Math.round(performance.now() - t0);
@@ -1109,6 +1156,11 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     }
     if (!existing.spaceId && hit.space) existing.spaceId = hit.space;
     if (!existing.spaceName && hit.spaceName) existing.spaceName = hit.spaceName;
+    // GQL projects the canonical `SYS.Name` property directly, whereas BM25 `snippet` fallback can
+    // contain the matched description text (e.g. `"2010 film directed by Christopher Nolan"`).
+    if (source === 'gql' && hit.name.trim()) {
+      existing.name = hit.name.trim();
+    }
     if ((hit.description?.length ?? 0) > (existing.description?.length ?? 0)) {
       existing.description = hit.description;
     }
@@ -1333,9 +1385,23 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
         primaryCafeId !== null &&
         cand.types.some(t => t.name.toLowerCase() === 'restaurant') &&
         CAFE_FALLBACK_CUE_RE.test(fullHay);
-      const matchesType = exactPrimaryMatch || cafeRestaurantFallback;
+      const sacredBuildingFallback =
+        !exactPrimaryMatch &&
+        wantsSacredPlace &&
+        cand.types.some(t => {
+          const low = t.name.toLowerCase();
+          return low === 'building' || low === 'sacred site' || low === 'landmark' || low === 'attraction';
+        }) &&
+        SACRED_FALLBACK_CUE_RE.test(fullHay);
+      const matchesType = exactPrimaryMatch || cafeRestaurantFallback || sacredBuildingFallback;
       cand.matchesPreferredType = matchesType;
-      typeBonus = exactPrimaryMatch ? 0.38 : cafeRestaurantFallback ? 0.28 : cand.types.length > 0 ? -0.55 : -0.42;
+      typeBonus = exactPrimaryMatch
+        ? 0.38
+        : cafeRestaurantFallback || sacredBuildingFallback
+          ? 0.32
+          : cand.types.length > 0
+            ? -0.55
+            : -0.42;
     }
 
     // Location verification against structured `In:` facet first (preventing `"Eat Tokyo"` in
@@ -1348,10 +1414,14 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     }
 
     // Untyped entity+location synergy (`"Bestia Los Angeles"` -> `"Bestia [Restaurant] | In: Los Angeles"`)
+    // plus exact multi-word entity title anchor so an exact entity name match (`"Casa Vega"`)
+    // never loses to a zero-overlap venue in the target city (`"Vegan Tacos"`).
+    const exactMultiWordEntityAnchor =
+      preferredTypeIds.size === 0 && distinctiveTokens.length >= 2 && exactDistinctive >= 1.0 ? 0.55 : 0;
     const entityLocSynergy =
-      preferredTypeIds.size === 0 && locationNeedles.length > 0 && cand.matchesLocation && distinctiveOverlap >= 0.8
+      (preferredTypeIds.size === 0 && locationNeedles.length > 0 && cand.matchesLocation && distinctiveOverlap >= 0.8
         ? 0.55
-        : 0;
+        : 0) + exactMultiWordEntityAnchor;
 
     // Creator verification across `facets + description` (or verified GQL join)
     let creatorBonus = 0;
@@ -1436,10 +1506,11 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
             : 0.28;
     const priorBoost = priorWeight * relevanceGate * staticPrior;
 
-    // Structural sentence-claim/headline, raw URL-as-name, & Wikimedia meta-list stub penalties
+    // Structural sentence-claim/headline, raw URL-as-name, Wikidata-description-as-title stub, & meta-list penalties
     const headlinePenalty = !allowHeadlines && isSentenceLikeHeadline(cand.name, cand.types) ? -0.55 : 0;
     const urlNamePenalty = /^https?:\/\//i.test(cand.name.trim()) ? -0.95 : 0;
-    const metaListPenalty = (isMetaListStub ? -1.35 : 0) + urlNamePenalty;
+    const wikidataDescTitlePenalty = isDescriptionAsTitleStub(cand.name, cand.description, cand.popularity) ? -1.15 : 0;
+    const metaListPenalty = (isMetaListStub ? -1.35 : 0) + urlNamePenalty + wikidataDescTitlePenalty;
 
     // Smart Space navigational policy:
     // - Always demote `"System entity for space ..."` internal boilerplate (`-0.95`).
@@ -1631,6 +1702,39 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     }
   }
 
+  // Collapse cross-Space duplicate entities that share the exact same canonical title and either
+  // share a primary type (e.g. `Natural History Museum, London [Museum]` in both `London` and
+  // `Destinations`) or where the lower-ranked copy is an un-enriched zero-pop stub.
+  const dedupedPool: CandidateAccumulator[] = [];
+  const seenTitleTypes = new Map<string, CandidateAccumulator>();
+  const seenRichTitles = new Map<string, CandidateAccumulator>();
+  for (const c of rankedPool) {
+    const tk = canonicalTitleKey(c.name);
+    if (!tk) {
+      dedupedPool.push(c);
+      continue;
+    }
+    const primaryTypeId = c.types[0]?.id ?? '';
+    const typeKey = `${tk}|${primaryTypeId}`;
+    const existingSameType = primaryTypeId ? seenTitleTypes.get(typeKey) : undefined;
+    if (existingSameType) {
+      for (const sid of c.spaceIds) existingSameType.spaceIds.add(sid);
+      for (const sn of c.spaceNames) existingSameType.spaceNames.add(sn);
+      continue;
+    }
+    const isEmptyStub = !c.description?.trim() && !c.facets?.trim() && c.popularity === 0;
+    const existingRich = seenRichTitles.get(tk);
+    if (isEmptyStub && existingRich) {
+      for (const sid of c.spaceIds) existingRich.spaceIds.add(sid);
+      for (const sn of c.spaceNames) existingRich.spaceNames.add(sn);
+      continue;
+    }
+    if (primaryTypeId) seenTitleTypes.set(typeKey, c);
+    if (!isEmptyStub && !existingRich) seenRichTitles.set(tk, c);
+    dedupedPool.push(c);
+  }
+  rankedPool = dedupedPool;
+
   // Type-Aware Ontology-DAG MMR on short ambiguous untyped queries (with empty-stub & meta-list
   // guard so un-enriched zero-pop stubs like `"Wutan"` or `"Radiohead's albums in chronological order"`
   // never displace canonical entities via type-diversity).
@@ -1672,6 +1776,16 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
   const results: SmartSearchHit[] = finalPool.map(c => {
     const sids = [...c.spaceIds];
     const snames = [...c.spaceNames];
+    // When a candidate lives in a geographic Space matching the query's location (e.g. `London`,
+    // `Paris`, `Los Angeles`) and lacks an explicit `In:` facet, surface that geographic Space as
+    // its `In:` facet so callers and cards display its verified location cleanly.
+    let facets = c.facets;
+    if (locationNeedles.length > 0 && (!facets || !/(?:^|\|\s*)In:/i.test(facets))) {
+      const geoSpace = snames.find(sn => matchesLocationNeedles(sn, locationNeedles));
+      if (geoSpace) {
+        facets = facets ? `${facets} | In: ${geoSpace}` : `In: ${geoSpace}`;
+      }
+    }
     return {
       id: c.id,
       spaceId: c.spaceId || sids[0] || '',
@@ -1680,7 +1794,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
       ...(snames.length > 0 ? { spaceNames: snames } : {}),
       name: c.name,
       ...(c.description ? { description: c.description } : {}),
-      ...(c.facets ? { facets: c.facets } : {}),
+      ...(facets ? { facets } : {}),
       ...(c.imageUrl ? { imageUrl: c.imageUrl } : {}),
       types: c.types,
       popularity: c.popularity,
