@@ -332,7 +332,9 @@ export async function queryRelaySemanticSearch(opts: {
         return [];
       }
       if (!res.ok) {
-        authBreaker.recordFailure({ callerSignal: opts.signal });
+        if (res.status !== 408 && res.status !== 504) {
+          authBreaker.recordFailure({ callerSignal: opts.signal });
+        }
         return [];
       }
       authBreaker.recordSuccess();
@@ -420,13 +422,18 @@ export async function queryRelaySemanticSearch(opts: {
         const normLexScore = isLexicalMode
           ? 0.65 * (maxChunkScore > 0 ? Math.max(0, rawScore) / maxChunkScore : chunkRankNorm) + 0.35 * chunkRankNorm
           : rawScore;
-        const semanticSimilarity = isLexicalMode
-          ? Math.min(0.95, 0.45 + 0.5 * normLexScore)
-          : vecRaw !== undefined
-            ? Math.max(0, Math.min(1, 1 - vecRaw))
-            : opts.mode === 'vector'
-              ? Math.max(0, Math.min(1, 1 - rawScore))
-              : Math.min(0.95, 0.52 + Math.min(0.43, rawScore * 12));
+        // Typeahead emits flat distance-bucket scores (e.g. `0.346`); keep it strictly below
+        // genuine hybrid/vector/bm25 semantic similarities so prefix fallbacks never hijack rank #1.
+        const semanticSimilarity =
+          opts.mode === 'typeahead'
+            ? Math.min(0.55, 0.25 + 0.3 * normLexScore)
+            : isLexicalMode
+              ? Math.min(0.95, 0.45 + 0.5 * normLexScore)
+              : vecRaw !== undefined
+                ? Math.max(0, Math.min(1, 1 - vecRaw))
+                : opts.mode === 'vector'
+                  ? Math.max(0, Math.min(1, 1 - rawScore))
+                  : Math.min(0.95, 0.52 + Math.min(0.43, rawScore * 12));
 
         const primarySpace = space || chunkSpaces[0] || '';
         const allSpaceIds = [
@@ -468,7 +475,7 @@ export async function queryRelaySemanticSearch(opts: {
       }
       return out;
     } catch (err) {
-      if (!opts.signal?.aborted && !isAbortError(err)) {
+      if (!opts.signal?.aborted && !timeoutSignal.aborted && !requestSignal.aborted && !isAbortError(err)) {
         authBreaker.recordFailure({ callerSignal: opts.signal, error: err });
       }
       return [];

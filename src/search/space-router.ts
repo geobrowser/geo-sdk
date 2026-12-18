@@ -21,7 +21,10 @@ const RAW_BULK_DATASET_IDS = new Set<string>([
   '98a0af8f5080450bb91187bba8b52c89', // OpenStreetMap
   'a6a2dd0c88854c279b43b10f33cd37de', // Wikidata
   'ac75b4f3de5f44a285a2ea15bea0c12a', // osm.space
+  '63cc298e9086414aaa7c6c67e71be06c', // Wikidata Film & TV (remote sjc dataset; curated Film/TV Spaces live on nyc)
 ]);
+
+const REMOTE_BULK_DATASET_NAME_RE = /^(?:wikidata\b|openstreetmap\b|wri\s+power\s+plants\b)/i;
 
 const ROUTER_STOPWORDS = new Set<string>([
   'a', 'an', 'the', 'in', 'on', 'at', 'of', 'for', 'to', 'by', 'from', 'with', 'about', 'into',
@@ -91,7 +94,7 @@ function getSpaceCatalogIndex(liveGraph: LiveOntologyGraph | null): SpaceCatalog
   const df = new Map<string, number>();
   const tokenized: TokenizedSpace[] = [];
   for (const rec of liveGraph.spaces) {
-    if (RAW_BULK_DATASET_IDS.has(rec.id)) continue;
+    if (RAW_BULK_DATASET_IDS.has(rec.id) || REMOTE_BULK_DATASET_NAME_RE.test(rec.name)) continue;
     const nameLower = foldDiacritics(rec.name.toLowerCase()).trim();
     const nameTokens = [...new Set(tokenizeRouterText(rec.name))];
     const descTokens = [...new Set(tokenizeRouterText(rec.description ?? ''))];
@@ -317,7 +320,8 @@ export function selectTraversalSpaces(opts: {
   const push = (raw: string | undefined) => {
     if (!raw || !isValidHexId(raw)) return;
     const norm = normalizeHexId(raw);
-    if (RAW_BULK_DATASET_IDS.has(norm) || seen.has(norm)) return;
+    const spaceName = opts.liveGraph?.spaceById.get(norm)?.name ?? '';
+    if (RAW_BULK_DATASET_IDS.has(norm) || REMOTE_BULK_DATASET_NAME_RE.test(spaceName) || seen.has(norm)) return;
     seen.add(norm);
     out.push(norm);
   };

@@ -544,12 +544,19 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     intent.locationPhrase || intent.creatorPhrase || intent.yearRange || ir.excludeTerms.length > 0,
   );
   const waveLimit = hasConstrainedFilter ? Math.max(36, limit * 3) : Math.max(24, limit * 2);
-  // Keep unscoped `hybrid`/`vector` on the 1-Space unified hybrid index (which holds 2-hop
-  // denormalized facets like `"In: Los Angeles"` and runs in ~43ms server-side without multi-Space
-  // source_vector tail timeouts), while using `spaceRoute` + `selectTraversalSpaces` to steer
-  // local `nyc` ISO GQL graph traversal and domain affinity scoring.
-  const initialScopeArg = isScoped ? { spaceIds: explicitSpaces } : {};
-  const explicitScopeArg = initialScopeArg;
+  // Route initial `hybrid`/`vector`/`bm25` retrieval to the top 4–16 relevant curated `nyc`
+  // Spaces whenever the Space Router is confident so `nyc` never falls back to scanning all 923
+  // Spaces (`spaceId: null`) on typed/geographic queries. Explicit caller scopes always win.
+  const routedInitialSpaces =
+    !isScoped && spaceRoute.confident && spaceRoute.spaceIds.length > 0
+      ? spaceRoute.spaceIds.slice(0, 16)
+      : [];
+  const initialScopeArg = isScoped
+    ? { spaceIds: explicitSpaces }
+    : routedInitialSpaces.length > 0
+      ? { spaceIds: routedInitialSpaces }
+      : {};
+  const explicitScopeArg = isScoped ? { spaceIds: explicitSpaces } : {};
 
   // Fast-path for crisp 1–3 word exact entity lookups (`"Radiohead"`, `"AI"`, `"Paris"`, `"crypto"`):
   // fire the ~11ms lexical/typeahead wave first; if it already returns a clean exact canonical match
@@ -579,6 +586,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
         ...commonRelay,
         query: normalizedQuery,
         mode: 'typeahead',
+        nameOnly: true,
         ...explicitScopeArg,
         limit: Math.max(12, limit),
       }),
@@ -692,6 +700,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
         ...commonRelay,
         query: intent.qualifierPhrase,
         mode: 'typeahead',
+        nameOnly: true,
         ...explicitScopeArg,
         limit: 12,
       }),
@@ -734,6 +743,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
         ...commonRelay,
         query: normalizedQuery,
         mode: 'typeahead',
+        nameOnly: true,
         ...explicitScopeArg,
         limit: Math.max(12, limit),
       }),

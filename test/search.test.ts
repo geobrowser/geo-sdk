@@ -1920,4 +1920,129 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
     expect(fastRes.results[0]?.name).toBe('Radiohead');
     expect(modesSeen).not.toContain('hybrid');
   });
+
+  test('new rappers intent, routed nyc spaceIds, typeahead cap & 504/TimeoutError authBreaker guard', async () => {
+    const musicianTypeId = '33333333333343338333333333333301';
+    const bookTypeId = '33333333333343338333333333333302';
+    const filmTypeId = '33333333333343338333333333333303';
+    const musicSpace = '44444444444444448444444444444401';
+    const peopleSpace = '44444444444444448444444444444402';
+    const booksSpace = '44444444444444448444444444444403';
+    const filmsSpace = '44444444444444448444444444444404';
+    const wikidataFilmBulk = '63cc298e9086414aaa7c6c67e71be06c';
+
+    const graph = buildLiveOntologyGraph({
+      types: [
+        { id: musicianTypeId, name: 'Musician', spaceIds: [musicSpace, peopleSpace] },
+        { id: bookTypeId, name: 'Book', spaceIds: [booksSpace] },
+        { id: filmTypeId, name: 'Film', spaceIds: [filmsSpace, wikidataFilmBulk] },
+      ],
+      subtypeEdges: [],
+      typeRoutes: [
+        { typeId: musicianTypeId, spaceIds: [musicSpace, peopleSpace] },
+        { typeId: bookTypeId, spaceIds: [booksSpace] },
+        { typeId: filmTypeId, spaceIds: [filmsSpace, wikidataFilmBulk] },
+      ],
+      spaces: [
+        { id: musicSpace, name: 'Music', description: 'Musicians, rappers, albums, and songs.' },
+        { id: peopleSpace, name: 'People', description: 'Notable musicians and public figures.' },
+        { id: booksSpace, name: 'Books', description: 'Books and literature.' },
+        { id: filmsSpace, name: 'Film', description: 'Curated films.' },
+        { id: wikidataFilmBulk, name: 'Wikidata Film & TV', description: 'Remote dataset.' },
+      ],
+    });
+    const ontology = buildOntologyIndexFromLiveGraph(graph);
+
+    // 1. "new rappers" resolves Musician, preserves "rappers", strips "new", omits Person yearRange
+    const rappersIntent = parseNaturalLanguageIntent('new rappers', ontology);
+    expect(rappersIntent.matchedTypes.map(t => t.name)).toContain('Musician');
+    expect(rappersIntent.sortIntent).toBe('newest');
+    expect(rappersIntent.qualifierTokens).toEqual(['rappers']);
+    expect(rappersIntent.yearRange).toBeNull();
+    expect(rappersIntent.executionPlan).toBe('structured_graph');
+
+    // 2. Unknown role "new ceramicists" still strips "new" and avoids exact_lookup; "New York" preserved
+    const unknownIntent = parseNaturalLanguageIntent('new ceramicists', ontology);
+    expect(unknownIntent.sortIntent).toBe('newest');
+    expect(unknownIntent.qualifierTokens).toEqual(['ceramicists']);
+    expect(unknownIntent.yearRange).toBeNull();
+    expect(unknownIntent.executionPlan).toBe('semantic_discovery');
+    const nyIntent = parseNaturalLanguageIntent('New York', ontology);
+    expect(nyIntent.sortIntent).toBeNull();
+
+    // 3. Creative work "new books" still receives recency yearRange
+    const booksIntent = parseNaturalLanguageIntent('new books', ontology);
+    expect(booksIntent.sortIntent).toBe('newest');
+    expect(booksIntent.yearRange).toBeDefined();
+
+    // 4. smartSearch routes unscoped "new rappers" to curated nyc spaceIds (never spaceId: null)
+    const hybridPayloads: Array<Record<string, unknown>> = [];
+    await smartSearch({
+      query: 'new rappers',
+      liveGraph: graph,
+      relayToken: 'test-token',
+      fetchImpl: (async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        if (body.mode === 'hybrid') hybridPayloads.push(body);
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                id: '91000000000040008000000000000001',
+                spaceId: musicSpace,
+                name: 'Kendrick Lamar',
+                typeIds: [musicianTypeId],
+                typeNames: ['Musician'],
+                score: 0.032,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }) as typeof fetch,
+    });
+    expect(hybridPayloads.length).toBeGreaterThanOrEqual(1);
+    const sentSpaces = hybridPayloads[0]?.spaceIds as string[] | undefined;
+    expect(Array.isArray(sentSpaces) && sentSpaces.length > 0).toBe(true);
+    expect(sentSpaces).toContain(musicSpace);
+    expect(sentSpaces).not.toContain(wikidataFilmBulk);
+
+    // 5. Typeahead flat score is capped <= 0.55 and 504/TimeoutError never trip authBreaker
+    const breaker = new CircuitBreaker({ cooldownMs: 60_000, failureThreshold: 2 });
+    const taHits = await queryRelaySemanticSearch({
+      query: 'new rappers',
+      mode: 'typeahead',
+      nameOnly: true,
+      relayToken: 'test-token',
+      authBreaker: breaker,
+      fetchImpl: (async () =>
+        new Response(
+          JSON.stringify({
+            results: [{ id: '92000000000040008000000000000001', spaceId: musicSpace, name: 'Test', score: 0.346 }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )) as typeof fetch,
+    });
+    expect(taHits[0]?.semanticSimilarity ?? 1).toBeLessThanOrEqual(0.55);
+
+    for (let i = 0; i < 4; i++) {
+      await queryRelaySemanticSearch({
+        query: 'timeout test',
+        mode: 'hybrid',
+        relayToken: 'test-token',
+        authBreaker: breaker,
+        fetchImpl: (async () => new Response('Gateway Timeout', { status: 504 })) as typeof fetch,
+      });
+      await queryRelaySemanticSearch({
+        query: 'timeout err',
+        mode: 'hybrid',
+        relayToken: 'test-token',
+        authBreaker: breaker,
+        fetchImpl: (async () => {
+          throw new DOMException('The operation timed out.', 'TimeoutError');
+        }) as typeof fetch,
+      });
+    }
+    expect(breaker.isOpen()).toBe(false);
+  });
 });
