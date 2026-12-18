@@ -790,6 +790,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
   // `SpaceX`) is always retrieved instead of homonyms (`Parasite Jazz [Musician]`).
   if (!fastPathSatisfied && ir.factoid && ir.factoid.anchor.length >= 2) {
     const factoidAnchor = ir.factoid.anchor.trim();
+    const bareFactoidAnchor = factoidAnchor.replace(/^the\s+/i, '').trim() || factoidAnchor;
     const subjPhrase =
       ir.factoid.relation === 'director'
         ? 'film'
@@ -806,7 +807,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
       hybridPromises.push(
         queryRelaySemanticSearch({
           ...commonRelay,
-          query: factoidAnchor,
+          query: bareFactoidAnchor,
           mode: 'hybrid',
           ...subjScopeArg,
           typeIds: subjTypeIds,
@@ -817,7 +818,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     hybridPromises.push(
       queryRelaySemanticSearch({
         ...commonRelay,
-        query: factoidAnchor,
+        query: bareFactoidAnchor,
         mode: 'hybrid',
         ...explicitScopeArg,
         limit: 12,
@@ -1087,6 +1088,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
   let factoidAnswerKey = '';
   if (ir.factoid && lexHits.length > 0 && !opts.signal?.aborted) {
     const anchorKey = canonicalTitleKey(ir.factoid.anchor);
+    const bareAnchorKey = anchorKey.replace(/^the\s+/, '').trim() || anchorKey;
     const relDomainRe =
       ir.factoid.relation === 'director'
         ? /film|movie|tv|series|show/i
@@ -1104,18 +1106,18 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     const anchorCandidates = lexHits
       .filter(h => {
         const hk = canonicalTitleKey(h.name);
+        const bareHk = hk.replace(/^the\s+/, '').trim() || hk;
         const matchesAnchor =
-          hk === anchorKey ||
-          hk === `the ${anchorKey}` ||
-          hk.startsWith(`${anchorKey} `) ||
-          (anchorKey === '1984' && hk === 'nineteen eighty four');
+          bareHk === bareAnchorKey ||
+          bareHk.startsWith(`${bareAnchorKey} `) ||
+          (bareAnchorKey === '1984' && bareHk === 'nineteen eighty four');
         return matchesAnchor && Boolean(h.facets || h.description);
       })
       .sort(
         (a, b) =>
           domainScore(b) - domainScore(a) ||
-          (canonicalTitleKey(b.name) === anchorKey || canonicalTitleKey(b.name) === `the ${anchorKey}` ? 1 : 0) -
-            (canonicalTitleKey(a.name) === anchorKey || canonicalTitleKey(a.name) === `the ${anchorKey}` ? 1 : 0) ||
+          ((canonicalTitleKey(b.name).replace(/^the\s+/, '').trim() === bareAnchorKey ? 1 : 0) -
+            (canonicalTitleKey(a.name).replace(/^the\s+/, '').trim() === bareAnchorKey ? 1 : 0)) ||
           (b.popularity ?? 0) +
             (b.spaceIds?.length ?? 0) * 500_000 -
             ((a.popularity ?? 0) + (a.spaceIds?.length ?? 0) * 500_000),

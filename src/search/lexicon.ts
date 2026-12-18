@@ -745,6 +745,16 @@ export const ACRONYM_EXPANSIONS: Readonly<Record<string, readonly string[]>> = {
 
 export const HEAD_NOUN_SYNONYMS: Readonly<Record<string, readonly string[]>> = {
   film: ['movie', 'movies', 'cinema', 'flick', 'flicks', 'anime', 'documentary', 'documentaries'],
+  filmmaker: [
+    'director',
+    'directors',
+    'film director',
+    'film directors',
+    'movie director',
+    'movie directors',
+    'filmmaker',
+    'filmmakers',
+  ],
   tvseries: ['tv show', 'tv shows', 'television', 'series', 'show', 'shows'],
   recipe: ['dish', 'dishes', 'meal', 'meals', 'food', 'foods'],
   musicalgroup: ['band', 'bands', 'group', 'groups'],
