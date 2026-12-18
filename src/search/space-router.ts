@@ -9,7 +9,13 @@
  */
 
 import { normalizeHexId, isValidHexId } from '../relay/identity.js';
-import { expandLocationAdminVariants, foldDiacritics, normalizeLocationSync } from './lexicon.js';
+import {
+  expandLocationAdminVariants,
+  foldDiacritics,
+  hasSportLeagueConflict,
+  normalizeLocationSync,
+  SUBCITY_PARENT_REGION,
+} from './lexicon.js';
 import type { DynamicOntologyIndex, IndexedOntologyType, LiveOntologyGraph, LiveOntologySpaceRecord } from './ontology.js';
 import type { ParsedNlIntent } from './plan-ir.js';
 
@@ -195,12 +201,13 @@ export function selectRelevantSpaces(opts: {
           addScore(scores, sid, 1.8, `subtypeRoute:${t.name}`);
         }
       }
-      const supClosure = liveGraph.supertypeClosureById.get(t.id) ?? [];
-      const supWeight = directTypeRouteCount === 0 ? 2.4 : 1.2;
-      for (const supId of supClosure.slice(1, 6)) {
-        for (const sid of liveGraph.typeSpaceIdsById.get(supId) ?? []) {
-          if (isValidHexId(sid) && directBoosted.has(normalizeHexId(sid))) continue;
-          addScore(scores, sid, supWeight, `supertypeRoute:${t.name}`);
+      if (directTypeRouteCount === 0) {
+        const supClosure = liveGraph.supertypeClosureById.get(t.id) ?? [];
+        for (const supId of supClosure.slice(1, 6)) {
+          for (const sid of liveGraph.typeSpaceIdsById.get(supId) ?? []) {
+            if (isValidHexId(sid) && directBoosted.has(normalizeHexId(sid))) continue;
+            addScore(scores, sid, 2.4, `supertypeRoute:${t.name}`);
+          }
         }
       }
     }
@@ -219,7 +226,14 @@ export function selectRelevantSpaces(opts: {
     const locTokens = new Set<string>();
     if (intent.locationPhrase) {
       const normLoc = normalizeLocationSync(intent.locationPhrase).canonicalName;
-      for (const v of [intent.locationPhrase, normLoc, ...expandLocationAdminVariants(normLoc)]) {
+      const parentRegions =
+        SUBCITY_PARENT_REGION[normLoc.toLowerCase()] ?? SUBCITY_PARENT_REGION[intent.locationPhrase.toLowerCase()] ?? [];
+      for (const v of [
+        intent.locationPhrase,
+        normLoc,
+        ...expandLocationAdminVariants(normLoc),
+        ...parentRegions,
+      ]) {
         const clean = foldDiacritics(v.toLowerCase()).trim();
         if (clean.length >= 2) {
           locVariants.add(clean);
@@ -228,8 +242,26 @@ export function selectRelevantSpaces(opts: {
       }
     }
 
+    const VENUE_HUB_TYPE_RE = /^(?:hotel|restaurant|bar|cafe|coffee shop|landmark|attraction|museum|park|beach|destination|neighborhood|temple|shrine|monument)$/i;
+    const wantsVenueHub = reconciledTypes.some(t => VENUE_HUB_TYPE_RE.test(t.name.trim()));
+    const targetTypeNameForms = new Set<string>();
+    for (const t of reconciledTypes) {
+      const low = foldDiacritics(t.name.toLowerCase()).trim();
+      if (!low) continue;
+      targetTypeNameForms.add(low);
+      targetTypeNameForms.add(`${low}s`);
+      if (low.endsWith('y')) targetTypeNameForms.add(`${low.slice(0, -1)}ies`);
+    }
+
     for (const sp of catalog.spaces) {
       if (sp.isBulkAcademic && !allowBulkAcademic) continue;
+
+      if (targetTypeNameForms.has(sp.nameLower)) {
+        addScore(scores, sp.rec.id, 4.8, `typeSpaceName:${sp.rec.name}`);
+      }
+      if (wantsVenueHub && (sp.nameLower === 'destinations' || sp.nameLower === 'travel' || sp.nameLower === 'places')) {
+        addScore(scores, sp.rec.id, sp.nameLower === 'destinations' ? 4.4 : 3.2, `venueHub:${sp.rec.name}`);
+      }
 
       // Exact/variant geographic Space match (e.g. "Brooklyn" -> "New York City", "Places", "Cities")
       if (locVariants.size > 0) {
@@ -286,6 +318,7 @@ export function selectRelevantSpaces(opts: {
       score: Math.round(v.score * 100) / 100,
       reasons: v.reasons,
     }))
+    .filter(r => !hasSportLeagueConflict(normalizedQuery, r.name))
     .sort((a, b) => b.score - a.score);
 
   const topScore = ranked[0]?.score ?? 0;

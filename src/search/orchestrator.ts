@@ -530,12 +530,12 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
       : [intent.qualifierPhrase, reconciledTypes[0]?.name ?? '', canonicalLocPhrase].filter(Boolean).join(' ').trim() ||
         normalizedQuery;
   // When `pushdownTypeIds` already enforces the Ontology type on the server (e.g. `typeIds: [Restaurant]`),
-  // strip the redundant type noun from the typed BM25/hybrid query when a location/creator/qualifier
-  // exists so generic titles like `"Restaurants"` or `"Tokyo Restaurant"` don't hijack BM25 over
-  // genuine in-city entities (`"Lilia"`, `"Lucali"`, `"Sukiyabashi Jiro"`).
+  // strip the redundant type noun from the typed BM25/hybrid query ONLY when a location or creator
+  // anchors the query so generic titles like `"Tokyo Restaurant"` don't hijack BM25 over in-city
+  // venues (`"Lilia"`, `"Lucali"`). Keep the full type noun on qualifier-only queries (`"open source
+  // large language models"`, `"1999 sci-fi films"`) so Voyage-4 embeds the full semantic intent!
   const typedConstraintQuery =
-    pushdownTypeIds.length > 0 &&
-    (Boolean(canonicalLocPhrase) || Boolean(intent.creatorPhrase) || intent.qualifierTokens.length > 0)
+    pushdownTypeIds.length > 0 && (Boolean(canonicalLocPhrase) || Boolean(intent.creatorPhrase))
       ? [intent.qualifierPhrase, canonicalLocPhrase, intent.creatorPhrase ?? ''].filter(Boolean).join(' ').trim()
       : '';
   const hybridQuery = cleanTemporalQuery
@@ -1335,7 +1335,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
         CAFE_FALLBACK_CUE_RE.test(fullHay);
       const matchesType = exactPrimaryMatch || cafeRestaurantFallback;
       cand.matchesPreferredType = matchesType;
-      typeBonus = exactPrimaryMatch ? 0.38 : cafeRestaurantFallback ? 0.28 : cand.types.length > 0 ? -0.55 : -0.18;
+      typeBonus = exactPrimaryMatch ? 0.38 : cafeRestaurantFallback ? 0.28 : cand.types.length > 0 ? -0.55 : -0.42;
     }
 
     // Location verification against structured `In:` facet first (preventing `"Eat Tokyo"` in
@@ -1395,8 +1395,13 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
       numericDelta = Math.min(0.45, evalNum.boost / 100) - Math.min(0.65, evalNum.penalty / 100);
     }
 
-    // Sport/league conflict guard (`"NBA teams in Texas"` vs MLB `"Texas Rangers"`)
-    const sportConflictPenalty = hasSportLeagueConflict(normalizedQuery, `${cand.name} ${fullContext}`) ? -0.85 : 0;
+    // Sport/league conflict guard (`"NBA teams in Texas"` vs MLB `"Texas Rangers"` or Cricket `"Texas Super Kings"`)
+    const sportConflictPenalty = hasSportLeagueConflict(
+      normalizedQuery,
+      `${cand.name} ${fullContext} ${[...cand.spaceNames].join(' ')}`,
+    )
+      ? -0.95
+      : 0;
 
     // Multi-space domain affinity (checks ALL touching spaceIds!)
     const spaceList = [...cand.spaceIds];
@@ -1431,9 +1436,10 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
             : 0.28;
     const priorBoost = priorWeight * relevanceGate * staticPrior;
 
-    // Structural sentence-claim/headline & Wikimedia meta-list stub penalties
+    // Structural sentence-claim/headline, raw URL-as-name, & Wikimedia meta-list stub penalties
     const headlinePenalty = !allowHeadlines && isSentenceLikeHeadline(cand.name, cand.types) ? -0.55 : 0;
-    const metaListPenalty = isMetaListStub ? -1.35 : 0;
+    const urlNamePenalty = /^https?:\/\//i.test(cand.name.trim()) ? -0.95 : 0;
+    const metaListPenalty = (isMetaListStub ? -1.35 : 0) + urlNamePenalty;
 
     // Smart Space navigational policy:
     // - Always demote `"System entity for space ..."` internal boilerplate (`-0.95`).

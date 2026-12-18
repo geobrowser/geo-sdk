@@ -885,7 +885,18 @@ export const HEAD_NOUN_SYNONYMS: Readonly<Record<string, readonly string[]>> = {
   university: ['college', 'colleges', 'school', 'schools'],
   videogame: ['game', 'games'],
   boardgame: ['board game', 'board games', 'tabletop game', 'tabletop games'],
-  aimodel: ['llm', 'llms', 'model', 'models', 'language model', 'language models', 'ai model', 'ai models'],
+  aimodel: [
+    'llm',
+    'llms',
+    'model',
+    'models',
+    'language model',
+    'language models',
+    'large language model',
+    'large language models',
+    'ai model',
+    'ai models',
+  ],
   building: [
     'skyscraper',
     'skyscrapers',
@@ -1667,35 +1678,45 @@ export function hasSportLeagueConflict(query: string, candidateText: string): bo
   const isSoccerQ = /\b(?:mls|soccer)\b/.test(ql);
   if (
     isBasketballQ &&
-    /\b(?:baseball|mlb|nfl|american football|football|hockey|nhl|soccer|mls|formula one|f1)\b/.test(candLow) &&
+    /\b(?:baseball|mlb|nfl|american football|football|hockey|nhl|soccer|mls|cricket|ipl|super kings|tennis|golf|rugby|formula one|f1)\b/.test(
+      candLow,
+    ) &&
     !/\b(?:basketball|nba|wnba)\b/.test(candLow)
   ) {
     return true;
   }
   if (
     isFootballQ &&
-    /\b(?:baseball|mlb|basketball|nba|wnba|hockey|nhl|soccer|mls|formula one|f1)\b/.test(candLow) &&
+    /\b(?:baseball|mlb|basketball|nba|wnba|hockey|nhl|soccer|mls|cricket|ipl|tennis|golf|formula one|f1)\b/.test(
+      candLow,
+    ) &&
     !/\b(?:football|nfl)\b/.test(candLow)
   ) {
     return true;
   }
   if (
     isBaseballQ &&
-    /\b(?:basketball|nba|wnba|american football|football|nfl|hockey|nhl|soccer|mls|formula one|f1)\b/.test(candLow) &&
+    /\b(?:basketball|nba|wnba|american football|football|nfl|hockey|nhl|soccer|mls|cricket|ipl|tennis|golf|formula one|f1)\b/.test(
+      candLow,
+    ) &&
     !/\b(?:baseball|mlb)\b/.test(candLow)
   ) {
     return true;
   }
   if (
     isHockeyQ &&
-    /\b(?:baseball|mlb|basketball|nba|wnba|american football|football|nfl|soccer|mls|formula one|f1)\b/.test(candLow) &&
+    /\b(?:baseball|mlb|basketball|nba|wnba|american football|football|nfl|soccer|mls|cricket|ipl|tennis|golf|formula one|f1)\b/.test(
+      candLow,
+    ) &&
     !/\b(?:hockey|nhl)\b/.test(candLow)
   ) {
     return true;
   }
   if (
     isSoccerQ &&
-    /\b(?:baseball|mlb|basketball|nba|wnba|american football|nfl|hockey|nhl|formula one|f1)\b/.test(candLow) &&
+    /\b(?:baseball|mlb|basketball|nba|wnba|american football|nfl|hockey|nhl|cricket|ipl|tennis|golf|formula one|f1)\b/.test(
+      candLow,
+    ) &&
     !/\b(?:soccer|football club|mls)\b/.test(candLow)
   ) {
     return true;
