@@ -45,6 +45,7 @@ import type {
   GeoPublicSpacesResponse,
   GeoQueryOptions,
   GeoRateLimitInfo,
+  GeoReadBlobInput,
   GeoRequestOptions,
   GeoRow,
   GeoRowsPage,
@@ -102,18 +103,22 @@ export class GeoPaymentRequiredError extends GeoRelayError {
 export class GeoQueryRefusalError extends GeoRelayError {
   readonly category: string;
   readonly queryCode: number;
+  readonly codeName?: string;
   readonly span?: GeoGqlQueryRefusal['span'];
   readonly hint?: string;
+  readonly didYouMean?: readonly string[];
 
-  constructor(refusal: GeoGqlQueryRefusal) {
-    super(422, refusal.error || 'query_refused', {
+  constructor(refusal: GeoGqlQueryRefusal, status = 422) {
+    super(status, refusal.error || 'query_refused', {
       message: refusal.hint ?? `Geo query refused (${refusal.category}, code ${refusal.code})`,
     });
     this.name = 'GeoQueryRefusalError';
     this.category = refusal.category;
     this.queryCode = refusal.code;
+    this.codeName = refusal.codeName;
     this.span = refusal.span;
     this.hint = refusal.hint;
+    this.didYouMean = refusal.didYouMean;
   }
 }
 
@@ -331,6 +336,8 @@ export interface GeoClient {
   /** Async generator paginating through all typed rows of a space via `nextCursor`. */
   iterateRows(spaceId: string, input: GeoRowsQueryInput, options?: GeoRequestOptions): AsyncIterable<GeoRow>;
   entity(spaceId: string, entityId: string, options?: GeoRequestOptions): Promise<GeoEntityCard>;
+  /** Streams raw bytes of a detached GeoDB value (`GET /v1/knowledge/spaces/{spaceId}/blobs/{digest}`). */
+  blob(spaceId: string, input: GeoReadBlobInput, options?: GeoRequestOptions): Promise<Uint8Array>;
   /** Batch hydrate entities in one space (`entities(spaceId, entityIds)`) or across 1..32 spaces (`entities({ spaceIds, entityIds })`). */
   entities(
     spaceId: string,
@@ -653,6 +660,9 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
     }
 
     if (!response.ok) {
+      if (parsed.error === 'query_refused' && typeof parsed.category === 'string' && typeof parsed.code === 'number') {
+        throw new GeoQueryRefusalError(parsed as unknown as GeoGqlQueryRefusal, response.status);
+      }
       const code = typeof parsed.error === 'string' ? parsed.error : `http_${response.status}`;
       const field = typeof parsed.field === 'string' ? parsed.field : undefined;
       const message = typeof parsed.message === 'string' ? parsed.message : undefined;
@@ -740,9 +750,10 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
       if (spaceIds.length === 0) {
         throw new Error('query requires spaceId or non-empty spaceIds');
       }
+      const strict = options.strictErrors ?? config.strictErrors;
       const reqOpts: GeoRequestOptions = {
         bearer: options.bearer,
-        headers: options.headers,
+        headers: strict ? { ...options.headers, 'X-Geo-Error-Status': 'strict' } : options.headers,
         signal: options.signal,
         timeoutMs: options.timeoutMs,
         paymentSignature: options.paymentSignature,
@@ -760,6 +771,8 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
             ...(options.params ? { params: options.params } : {}),
             ...(options.limit !== undefined ? { limit: options.limit } : {}),
             ...(options.cursor ? { cursor: options.cursor } : {}),
+            ...(options.reading ? { reading: options.reading } : {}),
+            ...(options.cellFormat ? { cellFormat: options.cellFormat } : {}),
             ...(options.explain ? { explain: true } : {}),
           },
           options: reqOpts,
@@ -774,6 +787,8 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
           ...(options.params ? { params: options.params } : {}),
           ...(options.limit !== undefined ? { limit: options.limit } : {}),
           ...(options.cursor ? { cursor: options.cursor } : {}),
+          ...(options.reading ? { reading: options.reading } : {}),
+          ...(options.cellFormat ? { cellFormat: options.cellFormat } : {}),
           ...(options.explain ? { explain: true } : {}),
         },
         options: reqOpts,
@@ -782,9 +797,11 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
 
     async *iterate(query, options) {
       let cursor = options.cursor;
+      let reading = options.reading;
       while (true) {
-        const res = await this.query(query, { ...options, lang: 'gql', cursor });
+        const res = await this.query(query, { ...options, lang: 'gql', cursor, reading });
         if (isGeoQueryRefusal(res)) throw new GeoQueryRefusalError(res);
+        if (!reading && res.reading) reading = res.reading;
         for (const row of res.rows) yield row;
         if (!res.hasMore || !res.nextCursor) break;
         cursor = res.nextCursor;
@@ -834,6 +851,72 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
         `/v1/knowledge/spaces/${normalizeHexId(spaceId, 'spaceId')}/entities/${normalizeHexId(entityId, 'entityId')}`,
         { options },
       );
+    },
+
+    async blob(spaceId, input, options) {
+      const sid = normalizeHexId(spaceId, 'spaceId');
+      const digest = input.digest.trim().toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(digest)) {
+        throw new Error(`Invalid Geo blob digest: expected 64 hex digits, got "${input.digest}"`);
+      }
+      const path = `/v1/knowledge/spaces/${sid}/blobs/${digest}`;
+      const query = {
+        byteLength: input.byteLength,
+        codec: input.codec,
+        offset: input.offset,
+        length: input.length,
+      };
+      let { response, url } = await executeFetch(path, {
+        method: 'GET',
+        query,
+        accept: 'application/octet-stream',
+        options,
+      });
+      if (response.status === 402) {
+        const raw = await response.text().catch(() => '');
+        let parsed: Record<string, unknown> = {};
+        try {
+          if (raw) parsed = JSON.parse(raw) as Record<string, unknown>;
+        } catch {
+          // non-JSON 402 body; fall back to PAYMENT-REQUIRED header
+        }
+        const challenge = parseX402Challenge(parsed, response.headers.get('payment-required'));
+        if (config.onPaymentRequired) {
+          const sig = await config.onPaymentRequired(challenge, { url, path, method: 'GET' });
+          if (sig && sig.trim().length > 0) {
+            ({ response } = await executeFetch(path, {
+              method: 'GET',
+              query,
+              accept: 'application/octet-stream',
+              options: { ...options, paymentSignature: sig.trim() },
+            }));
+          } else {
+            throw new GeoPaymentRequiredError(challenge);
+          }
+        } else {
+          throw new GeoPaymentRequiredError(challenge);
+        }
+      }
+      if (response.status === 304) {
+        throw new GeoNotModifiedError(response.headers.get('etag'));
+      }
+      if (!response.ok) {
+        const raw = await response.text().catch(() => '');
+        let parsed: Record<string, unknown> = {};
+        try {
+          if (raw) parsed = JSON.parse(raw) as Record<string, unknown>;
+        } catch {
+          // non-JSON error
+        }
+        const code = typeof parsed.error === 'string' ? parsed.error : `http_${response.status}`;
+        const field = typeof parsed.field === 'string' ? parsed.field : undefined;
+        throw new GeoRelayError(response.status, code, {
+          field,
+          message: typeof parsed.message === 'string' ? parsed.message : undefined,
+          retryAfterMs: parseRetryAfterMs(response.headers.get('retry-after')),
+        });
+      }
+      return new Uint8Array(await response.arrayBuffer());
     },
 
     entities(

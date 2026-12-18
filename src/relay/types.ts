@@ -215,6 +215,8 @@ export interface GeoClientOptions {
   readonly onPaymentRequired?: GeoPaymentHandler;
   /** Optional observer invoked whenever Relay returns `X-RateLimit-*` / credit headers. */
   readonly onRateLimit?: (info: GeoRateLimitInfo) => void;
+  /** Default `X-Geo-Error-Status: strict` header for `/query` and `/geoql` (maps `query_refused` to 4xx/5xx). */
+  readonly strictErrors?: boolean;
 }
 
 export interface GeoRequestOptions {
@@ -360,12 +362,42 @@ export type GeoGqlParamScalar = boolean | number | string;
 
 export type GeoQueryLanguage = 'gql' | 'geoql';
 
+export type GeoCellFormat = 'plain' | 'typed';
+
+export interface GeoDetachedCell {
+  readonly detached: true;
+  readonly valueType: string;
+  readonly blob: string;
+  readonly byteLength: number;
+  readonly codec: number;
+  readonly flags: number;
+}
+
+export interface GeoReadBlobInput {
+  /** 64-hex BLAKE3 digest from a detached cell's `blob` field. */
+  readonly digest: string;
+  /** Total uncompressed byte length (`> 2048`) from the detached cell's `byteLength` field. */
+  readonly byteLength: number;
+  /** Codec byte (`0` raw, `1` lz4, `2` zstd) from the detached cell's `codec` field. */
+  readonly codec?: number;
+  /** Byte offset within the blob (defaults to `0`). */
+  readonly offset?: number;
+  /** Byte length to read (capped by Relay at 2 MiB per request). */
+  readonly length?: number;
+}
+
 export interface GeoQueryOptions extends GeoRequestOptions {
   readonly spaceId?: string;
   readonly spaceIds?: readonly string[];
   readonly params?: Readonly<Record<string, GeoGqlParamScalar>>;
   readonly limit?: number;
   readonly cursor?: string;
+  /** Hex-encoded GeoDB `DbRef` reading token for snapshot-consistent pagination. */
+  readonly reading?: string;
+  /** Result cell encoding: `'plain'` (default) or lossless `'typed'` envelopes. */
+  readonly cellFormat?: GeoCellFormat;
+  /** When true, sends `X-Geo-Error-Status: strict` so `query_refused` returns 4xx/5xx HTTP status. */
+  readonly strictErrors?: boolean;
   readonly explain?: boolean;
   /** Query language: `'gql'` (default, ISO GQL) or `'geoql'` (low-level GeoQL). */
   readonly lang?: GeoQueryLanguage;
@@ -384,6 +416,9 @@ export interface GeoGqlQueryInput {
   readonly params?: Readonly<Record<string, GeoGqlParamScalar>>;
   readonly limit?: number;
   readonly cursor?: string;
+  readonly reading?: string;
+  readonly cellFormat?: GeoCellFormat;
+  readonly strictErrors?: boolean;
   /** Validate and return dry-run plan metadata (costs 1 unit instead of 5). */
   readonly explain?: boolean;
 }
@@ -405,6 +440,7 @@ export interface GeoQueryExplainResponse {
 export interface GeoGqlQuerySuccess {
   readonly ok?: true;
   readonly spaceIds: readonly string[];
+  readonly reading?: string | null;
   readonly columns: readonly string[];
   readonly rows: readonly Record<string, GeoJsonValue>[];
   readonly rowCount: number;
@@ -417,8 +453,10 @@ export interface GeoGqlQueryRefusal {
   readonly error: 'query_refused';
   readonly category: string;
   readonly code: number;
+  readonly codeName?: string;
   readonly span?: { readonly start: number; readonly end: number; readonly excerpt: string };
   readonly hint?: string;
+  readonly didYouMean?: readonly string[];
 }
 
 export type GeoGqlQueryResponse = GeoGqlQuerySuccess | GeoGqlQueryRefusal;
@@ -432,6 +470,9 @@ export interface GeoGeoqlQueryInput {
   readonly params?: Readonly<Record<string, GeoGqlParamScalar>>;
   readonly limit?: number;
   readonly cursor?: string;
+  readonly reading?: string;
+  readonly cellFormat?: GeoCellFormat;
+  readonly strictErrors?: boolean;
   /** Validate and return dry-run plan metadata (costs 1 unit instead of 5). */
   readonly explain?: boolean;
 }
@@ -447,6 +488,7 @@ export interface GeoGeoqlPage {
 export interface GeoGeoqlQuerySuccess {
   readonly ok?: true;
   readonly spaceIds: readonly string[];
+  readonly reading?: string | null;
   readonly pages: readonly GeoGeoqlPage[];
 }
 
@@ -819,7 +861,7 @@ export interface GeoApiKeyCreated extends Omit<GeoApiKeySummary, 'revoked'> {
 }
 
 export interface GeoSpaceEditPublishInput {
-  readonly edit: Record<string, unknown>;
+  readonly edit: GeoGraphEditV1 | Record<string, unknown>;
   readonly title?: string;
   readonly description?: string;
   readonly branchName?: string;

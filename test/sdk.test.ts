@@ -691,4 +691,95 @@ describe('unified @geoprotocol/geo-sdk root (on-chain + off-chain)', () => {
     expect(listed.edits).toHaveLength(1);
     expect(listed.edits[0]?.title).toBe('Edit 1');
   });
+
+  test('supports cellFormat=typed, reading snapshot pinning in iterate, strictErrors, and detached blob reads', async () => {
+    const seenBodies: Record<string, unknown>[] = [];
+    const seenHeaders: (string | null)[] = [];
+    let queryCalls = 0;
+    const digest = 'ab'.repeat(32);
+
+    const client = createGeoClient({
+      relayUrl: 'https://relay.strict.test',
+      fetch: mockFetch((url, init) => {
+        const h = new Headers(init?.headers);
+        seenHeaders.push(h.get('x-geo-error-status'));
+        if (url.endsWith('/v1/knowledge/query')) {
+          const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+          seenBodies.push(body);
+          queryCalls += 1;
+          if (body.query === 'MATCH (bad) RETURN bad') {
+            return Response.json(
+              {
+                ok: false,
+                error: 'query_refused',
+                category: 'NotFoundOrRestricted',
+                code: 404,
+                codeName: 'SpaceNotFound',
+                hint: 'Space not found',
+              },
+              { status: 404 },
+            );
+          }
+          if (queryCalls === 1) {
+            return Response.json({
+              ok: true,
+              spaceIds: [SPACE_ID],
+              reading: 'deadbeef0102',
+              columns: ['n'],
+              rows: [{ n: { type: 'entity', refKind: 'entity', id: ENTITY_ID } }],
+              rowCount: 1,
+              hasMore: true,
+              nextCursor: 'cur_2',
+            });
+          }
+          return Response.json({
+            ok: true,
+            spaceIds: [SPACE_ID],
+            reading: 'deadbeef0102',
+            columns: ['n'],
+            rows: [{ n: { type: 'entity', refKind: 'entity', id: PROP_ID } }],
+            rowCount: 1,
+            hasMore: false,
+            nextCursor: null,
+          });
+        }
+        if (url.includes(`/v1/knowledge/spaces/${SPACE_ID}/blobs/${digest}`)) {
+          expect(url).toContain('byteLength=4096');
+          expect(url).toContain('codec=2');
+          return new Response(new Uint8Array([10, 20, 30, 40]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/octet-stream' },
+          });
+        }
+        return Response.json({});
+      }),
+    });
+
+    const rows: unknown[] = [];
+    for await (const row of client.iterate('MATCH (n) RETURN n LIMIT 1', {
+      spaceId: SPACE_ID,
+      cellFormat: 'typed',
+      strictErrors: true,
+    })) {
+      rows.push(row);
+    }
+    expect(rows).toHaveLength(2);
+    expect(seenBodies[0]?.cellFormat).toBe('typed');
+    expect(seenBodies[0]?.reading).toBeUndefined();
+    expect(seenBodies[1]?.reading).toBe('deadbeef0102');
+    expect(seenHeaders[0]).toBe('strict');
+
+    let strictErr: unknown;
+    try {
+      await client.query('MATCH (bad) RETURN bad', { spaceId: SPACE_ID, strictErrors: true });
+    } catch (e) {
+      strictErr = e;
+    }
+    expect(strictErr).toBeInstanceOf(GeoQueryRefusalError);
+    expect((strictErr as GeoQueryRefusalError).status).toBe(404);
+    expect((strictErr as GeoQueryRefusalError).codeName).toBe('SpaceNotFound');
+
+    const bytes = await client.blob(SPACE_ID, { digest, byteLength: 4096, codec: 2 });
+    expect([...bytes]).toEqual([10, 20, 30, 40]);
+  });
 });
