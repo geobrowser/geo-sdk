@@ -65,6 +65,9 @@ const CURATED_TYPE_FALLBACK_SPACES: Readonly<Record<string, readonly string[]>> 
   becff206104b4af0ab0480256ea7cb11: ['b103705b831e4d56bc00352193134248'], // Research facility -> Science
   '65543a6fb68248f08b2bbd78c56f61e4': ['47b6f7770fe045f5b4802c75ceb97597'], // Bridge -> Infrastructure
   '2ca914c77da74ebc81bd836d3a37091a': ['47b6f7770fe045f5b4802c75ceb97597'], // Dam -> Infrastructure
+  '686741e487894607b8bec4901e27a287': ['2b7d5e6e6e86467d9e8350e31a561f48', 'c5729fc78c2de3a0ae948ca1df489e8d'], // Bank institution -> Banking & Payments, Finance
+  '8dd3d8360eaa4902a02cb5bafd19d24b': ['2b3c0fbd47b34620be1279933c12c748'], // Biomarker -> Medicine
+  aadb97dc92084945a446a3c7f309b52a: ['ec0a2ad1e805437f9e22ca5c2d9ea834', '84a679ce188f061ac9a92380bac2bab5'], // World heritage site -> UNESCO World Heritage, Places
 };
 
 const REMOTE_BULK_DATASET_NAME_RE =

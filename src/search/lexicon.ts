@@ -1048,6 +1048,9 @@ export const HEAD_NOUN_SYNONYMS: Readonly<Record<string, readonly string[]>> = {
     'shortstops',
   ],
   bridge: ['suspension bridge', 'suspension bridges', 'arch bridge', 'arch bridges'],
+  bankinstitution: ['bank', 'banks', 'commercial bank', 'commercial banks', 'retail bank', 'retail banks'],
+  biomarker: ['biomarker', 'biomarkers'],
+  worldheritagesite: ['world heritage site', 'world heritage sites', 'unesco site', 'unesco sites'],
   videogame: ['game', 'games'],
   boardgame: ['board game', 'board games', 'tabletop game', 'tabletop games'],
   aimodel: [

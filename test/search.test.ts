@@ -2461,5 +2461,36 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
       parseNaturalLanguageIntent('national research laboratories in the United States', ont2).matchedTypes[0]?.name,
     ).toBe('Research facility');
     expect(parseNaturalLanguageIntent('suspension bridges in California', ont2).matchedTypes[0]?.name).toBe('Bridge');
+
+    // Conversational creator attribution rewrite + Bank/Biomarker/UNESCO routing
+    const g3 = buildLiveOntologyGraph({
+      types: [
+        { id: '11111111111141118111111111111112', name: 'Film' },
+        { id: '11111111111141118111111111111113', name: 'Book' },
+        { id: '686741e487894607b8bec4901e27a287', name: 'Bank institution' },
+        { id: '8dd3d8360eaa4902a02cb5bafd19d24b', name: 'Biomarker' },
+        { id: 'aadb97dc92084945a446a3c7f309b52a', name: 'World heritage site' },
+      ],
+      subtypeEdges: [],
+      properties: [],
+      spaces: [
+        { id: '2b7d5e6e6e86467d9e8350e31a561f48', name: 'Banking & Payments' },
+        { id: '2b3c0fbd47b34620be1279933c12c748', name: 'Medicine' },
+        { id: 'ec0a2ad1e805437f9e22ca5c2d9ea834', name: 'UNESCO World Heritage' },
+      ],
+    });
+    const ont3 = buildOntologyIndexFromLiveGraph(g3);
+    const dvIntent = parseNaturalLanguageIntent('what movies did Denis Villeneuve direct', ont3);
+    expect(dvIntent.matchedTypes[0]?.name).toBe('Film');
+    expect(dvIntent.creatorPhrase).toBe('Denis Villeneuve');
+    expect(dvIntent.creatorVerb).toBe('directed');
+    const fhIntent = parseNaturalLanguageIntent('what books did Frank Herbert write?', ont3);
+    expect(fhIntent.matchedTypes[0]?.name).toBe('Book');
+    expect(fhIntent.creatorPhrase).toBe('Frank Herbert');
+    expect(parseNaturalLanguageIntent('largest US banks', ont3).matchedTypes[0]?.name).toBe('Bank institution');
+    expect(parseNaturalLanguageIntent('biomarkers for cancer', ont3).matchedTypes[0]?.name).toBe('Biomarker');
+    expect(parseNaturalLanguageIntent('UNESCO world heritage sites in Italy', ont3).matchedTypes[0]?.name).toBe(
+      'World heritage site',
+    );
   });
 });

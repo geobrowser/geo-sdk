@@ -256,6 +256,29 @@ export function parseNaturalLanguageIntent(rawQuery: string, ontology: DynamicOn
   let yearRange: { min: number; max: number } | null = null;
   let headSegment = trimmed;
 
+  // Conversational creator-attribution rewrite:
+  //   "what movies did Denis Villeneuve direct?" -> "movies directed by Denis Villeneuve"
+  //   "what books did Frank Herbert write?"      -> "books written by Frank Herbert"
+  const convoCreatorMatch =
+    /^(?:what|which)\s+(?:(?:good|great|best|famous|notable)\s+)?(films?|movies?|books?|novels?|albums?|songs?|games?|shows?|tv\s+shows?|series|buildings?|paintings?|artworks?|companies?)\s+did\s+(.{2,50}?)\s+(direct|write|make|create|compose|design|paint|found|produce)\??$/i.exec(
+      headSegment,
+    );
+  if (convoCreatorMatch?.[1] && convoCreatorMatch[2] && convoCreatorMatch[3]) {
+    const pastMap: Record<string, string> = {
+      direct: 'directed',
+      write: 'written',
+      make: 'made',
+      create: 'created',
+      compose: 'composed',
+      design: 'designed',
+      paint: 'painted',
+      found: 'founded',
+      produce: 'produced',
+    };
+    const past = pastMap[convoCreatorMatch[3].toLowerCase()] ?? 'by';
+    headSegment = `${convoCreatorMatch[1]} ${past} by ${convoCreatorMatch[2].trim()}`;
+  }
+
   headSegment =
     headSegment
       .replace(

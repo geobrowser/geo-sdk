@@ -295,7 +295,7 @@ const WIKIDATA_PLACE_DESC_TITLE_RE =
 const WIKIDATA_ORG_DESC_TITLE_RE =
   /^(?:[A-Za-zÀ-ÿ'-]+\s+){1,4}(?:fashion\s+house|fashion\s+company|luxury\s+brand|clothing\s+company|record\s+label|film\s+studio|media\s+company)\.?$/i;
 const WIKIDATA_BIO_DESC_TITLE_RE =
-  /^(?:[A-Za-zÀ-ÿ'-]+\s+){1,5}(?:saxophonist|trumpeter|pianist|guitarist|drummer|musician|painter|writer|author|actor|director|singer|composer|artist|scientist|politician|athlete)\b.*\(\d{4}[–-]\d{0,4}\)$/i;
+  /^(?:(?:[A-Za-zÀ-ÿ'-]+\s+){1,5}(?:saxophonist|trumpeter|pianist|guitarist|drummer|musician|painter|writer|author|actor|director|singer|composer|artist|scientist|politician|athlete)\b.*\(\d{4}[–-]\d{0,4}\)|(?:co-?founder|founder|ceo|cto|inventor|creator|president|chairman)\s+(?:and\s+\w+\s+)?(?:of|at)\s+.+;\s+)/i;
 
 function isDescriptionAsTitleStub(name: string, description?: string, popularity = 0): boolean {
   const trimmed = name.trim();
@@ -1142,8 +1142,10 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
         break;
       }
     }
-    // Fallback: 1-hop ISO GQL factoid relation lookup (e.g. `SpaceX -[:Founder]-> Elon Musk`)
-    if (!extracted && liveGraph && anchorHit) {
+    // Fallback: 1-hop ISO GQL factoid relation lookup (e.g. `SpaceX -[:Founder]-> Elon Musk`,
+    // `Pulp Fiction -[:Director]-> Quentin Tarantino`) — runs even when BM25 didn't surface a
+    // hydrated `anchorHit` with description, using canonical domain Spaces for the relation!
+    if (!extracted && liveGraph) {
       const ansTypeObj =
         ir.factoid.answerTypeHint === 'Person'
           ? ontology.typesByPhrase.get('person')?.[0]
@@ -1151,9 +1153,22 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
             ? ontology.typesByPhrase.get('place')?.[0]
             : undefined;
       if (ansTypeObj) {
+        const relCanonicalSpaces =
+          ir.factoid.relation === 'director'
+            ? ['d68071c3085342eda21d5eaccf788acf', 'dd18e3f62b4e4ba19bd038b7ef80bf0a', '3ce24d0671434d1a849b854502fe29dd'] // Film, Film & TV, People
+            : ir.factoid.relation === 'author'
+              ? ['0477636ace64280fc43a9f440a502291', '3ce24d0671434d1a849b854502fe29dd'] // Books, People
+              : ir.factoid.relation === 'founder'
+                ? ['0008d0569b9346078749c325fbe8103b', '3ce24d0671434d1a849b854502fe29dd'] // Companies, People
+                : ir.factoid.relation === 'composer'
+                  ? ['95899f442ca3487c8596416d9168964d', '3ce24d0671434d1a849b854502fe29dd'] // Music, People
+                  : ir.factoid.answerTypeHint === 'Person'
+                    ? ['3ce24d0671434d1a849b854502fe29dd']
+                    : [];
         const factoidSpaces = [
           ...new Set([
-            ...(anchorHit.spaceIds ?? []),
+            ...(anchorHit?.spaceIds ?? []),
+            ...relCanonicalSpaces,
             ...spaceRoute.spaceIds.slice(0, 4),
           ]),
         ].slice(0, 8);
