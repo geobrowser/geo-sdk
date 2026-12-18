@@ -637,7 +637,13 @@ export function compileFactoidToGql(opts: {
       case 'author':
         return [P.author, P.authors, P.creator];
       case 'founder':
-        return [P.creator, P.developer, P.author];
+        return [
+          lookupOntologyPropertyId(opts.liveOntology ?? null, 'founder'),
+          lookupOntologyPropertyId(opts.liveOntology ?? null, 'founded by'),
+          P.creator,
+          P.developer,
+          P.author,
+        ];
       case 'producer':
         return [P.creator, P.performer];
       case 'composer':

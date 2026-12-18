@@ -46,7 +46,11 @@ const RAW_BULK_DATASET_IDS = new Set<string>([
  * haven't been backfilled yet (plus multi-Space hubs like `US Law` and `US Politics`).
  */
 const CURATED_TYPE_FALLBACK_SPACES: Readonly<Record<string, readonly string[]>> = {
-  ae3e7984ca754eceb24def861dd5e498: ['2b3c0fbd47b34620be1279933c12c748', '52c7ae149838b6d47ce0f3b2a5974546'], // Medication -> Medicine, Health
+  ae3e7984ca754eceb24def861dd5e498: [
+    '19f11bc6f1a62ac434936af814d1f8b5', // Pharma
+    '2b3c0fbd47b34620be1279933c12c748', // Medicine
+    '52c7ae149838b6d47ce0f3b2a5974546', // Health
+  ], // Medication -> Pharma, Medicine, Health
   '4bd7d40c7c64426ca5c45c1ee8063c02': ['2b3c0fbd47b34620be1279933c12c748', '52c7ae149838b6d47ce0f3b2a5974546'], // Clinical trial -> Medicine, Health
   '0462dc9c94aa4d29bb87a965e398d092': ['2b3c0fbd47b34620be1279933c12c748', '52c7ae149838b6d47ce0f3b2a5974546'], // Symptom -> Medicine, Health
   b22b87e0ec4941a98d81db9b57117ffd: ['6c11bdd4ce1148898286c3d3cef84054'], // Tropical cyclone -> Weather

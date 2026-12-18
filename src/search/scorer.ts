@@ -541,11 +541,16 @@ export function isSentenceLikeHeadline(
  * Selects a co-type-coherent pair of compare anchors (`"Inception vs Interstellar"`) so two entities
  * sharing a Type or `Subtype of` lineage (`Film + Film`) beat accidental homonyms (`Company + Film`).
  */
+const COMPARE_STUB_TYPE_RE = /^(?:project|skill|topic|tag|license|claim|bounty|template)$/i;
+
 export function selectCoherentComparePair<
   T extends {
     readonly name: string;
     readonly score: number;
     readonly typeIds: readonly string[];
+    readonly typeNames?: readonly string[];
+    readonly hasDescription?: boolean;
+    readonly popularity?: number;
   },
 >(
   items: readonly T[],
@@ -559,14 +564,30 @@ export function selectCoherentComparePair<
     const n = normalizePhrase(name);
     return n === a || n.startsWith(`${a} `) || new RegExp(`\\b${escapeRe(a)}\\b`, 'i').test(n);
   };
-  const cands0 = items.map((e, i) => ({ e, i })).filter(({ e }) => matchAnchor(e.name, a0));
-  const cands1 = items.map((e, i) => ({ e, i })).filter(({ e }) => matchAnchor(e.name, a1));
+  const richnessScore = (e: T): number => {
+    const descBonus = e.hasDescription ? 150 : 0;
+    const pop = e.popularity ?? 0;
+    const popBonus = pop > 0 ? Math.min(140, Math.log10(pop + 1) * 22) : 0;
+    const names = e.typeNames ?? [];
+    const isStubOnly =
+      names.length > 0 && names.every(tn => COMPARE_STUB_TYPE_RE.test(tn.trim()));
+    const stubPenalty = isStubOnly ? -180 : 0;
+    return descBonus + popBonus + stubPenalty;
+  };
+  const cands0 = items
+    .map((e, i) => ({ e, i, r: richnessScore(e) }))
+    .filter(({ e }) => matchAnchor(e.name, a0))
+    .sort((x, y) => y.e.score + y.r - (x.e.score + x.r));
+  const cands1 = items
+    .map((e, i) => ({ e, i, r: richnessScore(e) }))
+    .filter(({ e }) => matchAnchor(e.name, a1))
+    .sort((x, y) => y.e.score + y.r - (x.e.score + x.r));
   if (cands0.length === 0 || cands1.length === 0) return null;
 
   let bestPair: [number, number] | null = null;
   let bestPairScore = -Infinity;
-  for (const p0 of cands0.slice(0, 6)) {
-    for (const p1 of cands1.slice(0, 6)) {
+  for (const p0 of cands0.slice(0, 8)) {
+    for (const p1 of cands1.slice(0, 8)) {
       if (p0.i === p1.i) continue;
       const t0 = p0.e.typeIds.filter(isValidHexId).map(id => normalizeHexId(id));
       const t1 = p1.e.typeIds.filter(isValidHexId).map(id => normalizeHexId(id));
@@ -574,9 +595,21 @@ export function selectCoherentComparePair<
         t0.length > 0 &&
         t1.length > 0 &&
         t0.some(x => t1.some(y => x === y || isSubtypeOrSame(liveGraph, x, y) || isSubtypeOrSame(liveGraph, y, x)));
-      const exact0 = normalizePhrase(p0.e.name) === a0 ? 120 : 0;
-      const exact1 = normalizePhrase(p1.e.name) === a1 ? 120 : 0;
-      const pairScore = p0.e.score + p1.e.score + exact0 + exact1 + (sharesType ? 180 : 0);
+      const bothStub =
+        (p0.e.typeNames ?? []).length > 0 &&
+        (p0.e.typeNames ?? []).every(tn => COMPARE_STUB_TYPE_RE.test(tn.trim())) &&
+        (p1.e.typeNames ?? []).length > 0 &&
+        (p1.e.typeNames ?? []).every(tn => COMPARE_STUB_TYPE_RE.test(tn.trim()));
+      const exact0 = normalizePhrase(p0.e.name) === a0 ? 280 : 0;
+      const exact1 = normalizePhrase(p1.e.name) === a1 ? 280 : 0;
+      const pairScore =
+        p0.e.score +
+        p1.e.score +
+        p0.r +
+        p1.r +
+        exact0 +
+        exact1 +
+        (sharesType ? (bothStub ? 30 : 210) : 0);
       if (pairScore > bestPairScore) {
         bestPairScore = pairScore;
         bestPair = [p0.i, p1.i];

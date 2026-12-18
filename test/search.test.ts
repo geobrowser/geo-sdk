@@ -2350,4 +2350,94 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
       }).spaceIds,
     ).toContain('b5a31f8182b042437ede0f84ee02f104');
   });
+
+  test('factoid appositive/GQL resolution, English head-noun precedence, compare richness & new domain synonyms', () => {
+    const g = buildLiveOntologyGraph({
+      types: [
+        { id: '4bd7d40c7c64426ca5c45c1ee8063c02', name: 'Clinical trial' },
+        { id: 'aaaaaaaa000040008000000000000001', name: 'Disease' },
+        { id: 'aaaaaaaa000040008000000000000002', name: 'Nonprofit' },
+        { id: 'aaaaaaaa000040008000000000000003', name: 'Hospital' },
+        { id: 'aaaaaaaa000040008000000000000004', name: 'Periodical' },
+        { id: 'aaaaaaaa000040008000000000000005', name: 'Scientist' },
+        { id: 'aaaaaaaa000040008000000000000006', name: 'Musician' },
+        { id: 'ae3e7984ca754eceb24def861dd5e498', name: 'Medication' },
+      ],
+      subtypeEdges: [],
+      properties: [],
+      spaces: [
+        { id: '19f11bc6f1a62ac434936af814d1f8b5', name: 'Pharma' },
+        { id: '2b3c0fbd47b34620be1279933c12c748', name: 'Medicine' },
+      ],
+    });
+    const ont = buildOntologyIndexFromLiveGraph(g);
+
+    // Pre-preposition head noun wins over post-preposition modifier type
+    const ctIntent = parseNaturalLanguageIntent('clinical trials for Alzheimer disease', ont);
+    expect(ctIntent.matchedTypes[0]?.name).toBe('Clinical trial');
+    expect(ctIntent.qualifierTokens).toContain('disease');
+
+    // Rightmost head noun wins in English modifier+head compound
+    const hospIntent = parseNaturalLanguageIntent('nonprofit hospitals in Boston', ont);
+    expect(hospIntent.matchedTypes[0]?.name).toBe('Hospital');
+    expect(hospIntent.qualifierTokens).toContain('nonprofit');
+
+    // Periodical, Scientist, and Musician instrument synonyms
+    expect(parseNaturalLanguageIntent('scientific journals in biology', ont).matchedTypes[0]?.name).toBe('Periodical');
+    expect(parseNaturalLanguageIntent('quantum computing researchers', ont).matchedTypes[0]?.name).toBe('Scientist');
+    expect(parseNaturalLanguageIntent('jazz saxophonists', ont).matchedTypes[0]?.name).toBe('Musician');
+
+    // Medication routes into Pharma Space
+    const medIntent = parseNaturalLanguageIntent('FDA approved medications for diabetes', ont);
+    expect(
+      selectRelevantSpaces({
+        normalizedQuery: 'FDA approved medications for diabetes',
+        intent: medIntent,
+        reconciledTypes: medIntent.matchedTypes,
+        ontology: ont,
+        liveGraph: g,
+      }).spaceIds,
+    ).toContain('19f11bc6f1a62ac434936af814d1f8b5');
+
+    // Richness-aware compare pair prefers Programming language over Project/Skill stubs & exact city over transit
+    const pair = selectCoherentComparePair(
+      [
+        {
+          name: 'Python',
+          score: 0.9,
+          typeIds: ['11111111111141118111111111111111'],
+          typeNames: ['Project'],
+          hasDescription: false,
+          popularity: 0,
+        },
+        {
+          name: 'Rust',
+          score: 0.9,
+          typeIds: ['11111111111141118111111111111111'],
+          typeNames: ['Project'],
+          hasDescription: false,
+          popularity: 0,
+        },
+        {
+          name: 'Python',
+          score: 0.85,
+          typeIds: ['22222222222242228222222222222222'],
+          typeNames: ['Programming language'],
+          hasDescription: true,
+          popularity: 1_400_000,
+        },
+        {
+          name: 'Rust',
+          score: 0.85,
+          typeIds: ['22222222222242228222222222222222'],
+          typeNames: ['Programming language'],
+          hasDescription: true,
+          popularity: 2_650_000,
+        },
+      ],
+      ['python', 'rust'],
+      g,
+    );
+    expect(pair).toEqual([2, 3]);
+  });
 });

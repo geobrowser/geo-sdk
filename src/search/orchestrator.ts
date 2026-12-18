@@ -13,7 +13,12 @@
  */
 
 import { isValidHexId, normalizeHexId, SYS } from '../relay/identity.js';
-import { compileSearchIntentToGql, executeRelaySearchGql, type SearchWireRawCell } from './gql-compiler.js';
+import {
+  compileFactoidToGql,
+  compileSearchIntentToGql,
+  executeRelaySearchGql,
+  type SearchWireRawCell,
+} from './gql-compiler.js';
 import { queryRelaySemanticSearch, type RelaySemanticHit } from './index.js';
 import {
   CONTINENT_MEMBER_COUNTRIES,
@@ -475,6 +480,17 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
       }
     }
   }
+  const wantsMedication = reconciledTypes.some(t => t.name.toLowerCase() === 'medication');
+  if (wantsMedication) {
+    const seenIds = new Set(pushdownInputTypes.map(t => t.id));
+    for (const extraPhrase of ['chemical compound', 'drug']) {
+      const extraType = ontology.typesByPhrase.get(extraPhrase)?.[0];
+      if (extraType && !seenIds.has(extraType.id)) {
+        seenIds.add(extraType.id);
+        pushdownInputTypes = [...pushdownInputTypes, extraType];
+      }
+    }
+  }
   const pushdownTypeIds = expandPushdownTypeIds(liveGraph, pushdownInputTypes, 24);
   const preferredTypeIds = new Set<string>(reconciledTypes.map(t => t.id));
   for (const tid of expandPushdownTypeIds(liveGraph, reconciledTypes, 24)) preferredTypeIds.add(tid);
@@ -755,7 +771,59 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
           query: anchor,
           mode: 'hybrid',
           ...explicitScopeArg,
+          limit: 16,
+        }),
+      );
+    }
+  }
+  // Factoid queries (`"who painted Starry Night"`, `"who wrote 1984"`, `"who founded SpaceX"`):
+  // fire a dedicated subject-typed wave for the bare subject anchor (`Film` for `director`,
+  // `Book` for `author`, `Company` for `founder`, `Artwork` for `creator/painter`) plus an untyped
+  // fallback so the subject entity (`Parasite`, `Dune`, `Nineteen Eighty-Four`, `The Starry Night`,
+  // `SpaceX`) is always retrieved instead of homonyms (`Parasite Jazz [Musician]`).
+  if (!fastPathSatisfied && ir.factoid && ir.factoid.anchor.length >= 2) {
+    const factoidAnchor = ir.factoid.anchor.trim();
+    const subjPhrase =
+      ir.factoid.relation === 'director'
+        ? 'film'
+        : ir.factoid.relation === 'author'
+          ? 'book'
+          : ir.factoid.relation === 'founder'
+            ? 'company'
+            : ir.factoid.subjectTypeHint?.toLowerCase() ?? '';
+    const subjTypeObj = subjPhrase ? ontology.typesByPhrase.get(subjPhrase)?.[0] : undefined;
+    const subjTypeIds = subjTypeObj ? expandPushdownTypeIds(liveGraph, [subjTypeObj], 12) : [];
+    const subjSpaces = subjTypeObj?.primarySpaceIds?.slice(0, 4) ?? [];
+    const subjScopeArg = !isScoped && subjSpaces.length > 0 ? { spaceIds: subjSpaces } : explicitScopeArg;
+    if (subjTypeIds.length > 0) {
+      hybridPromises.push(
+        queryRelaySemanticSearch({
+          ...commonRelay,
+          query: factoidAnchor,
+          mode: 'hybrid',
+          ...subjScopeArg,
+          typeIds: subjTypeIds,
           limit: 12,
+        }),
+      );
+    }
+    hybridPromises.push(
+      queryRelaySemanticSearch({
+        ...commonRelay,
+        query: factoidAnchor,
+        mode: 'hybrid',
+        ...explicitScopeArg,
+        limit: 12,
+      }),
+    );
+    if (canonicalTitleKey(factoidAnchor) === '1984') {
+      hybridPromises.push(
+        queryRelaySemanticSearch({
+          ...commonRelay,
+          query: 'Nineteen Eighty-Four',
+          mode: 'hybrid',
+          ...subjScopeArg,
+          limit: 6,
         }),
       );
     }
@@ -1019,9 +1087,11 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
           ? /book|novel|poem|work/i
           : ir.factoid.relation === 'founder'
             ? /company|organization|startup|brand/i
-            : ir.factoid.subjectTypeHint
-              ? new RegExp(ir.factoid.subjectTypeHint, 'i')
-              : null;
+            : ir.factoid.relation === 'creator'
+              ? /artwork|painting|sculpture|book|novel|film|song|album|work/i
+              : ir.factoid.subjectTypeHint
+                ? new RegExp(ir.factoid.subjectTypeHint, 'i')
+                : null;
     const domainScore = (h: RelaySemanticHit) =>
       relDomainRe && (h.types ?? []).some(t => relDomainRe.test(t.name ?? '')) ? 1 : 0;
     const anchorCandidates = lexHits
@@ -1043,19 +1113,73 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
             (b.spaceIds?.length ?? 0) * 500_000 -
             ((a.popularity ?? 0) + (a.spaceIds?.length ?? 0) * 500_000),
       );
-    const anchorHit = anchorCandidates[0];
-    const fac = anchorHit?.facets ?? '';
-    const desc = anchorHit?.description ?? '';
-    const descPersonMatch =
-      /(?:painted|written|directed|founded|created|composed|designed|novel|book|painting|artwork|film|movie|song|album)\s+by\s+([A-Z][a-zA-ZÀ-ÿ'.-]+(?:\s+(?:van|von|de|da|del|di|le|la|[A-Z][a-zA-ZÀ-ÿ'.-]+)){0,3})/.exec(
-        desc,
-      )?.[1]?.trim();
-    const extracted =
-      ir.factoid.answerTypeHint === 'Person'
-        ? /(?:^|\|\s*)By:\s*([^|,]+)/i.exec(fac)?.[1]?.trim() || descPersonMatch
-        : ir.factoid.answerTypeHint === 'Place'
-          ? /(?:^|\|\s*)In:\s*([^|,]+)/i.exec(fac)?.[1]?.trim()
-          : undefined;
+    // Loop through top anchor candidates (sorted by domain match + authority + exactness) so a
+    // stub anchor lacking an author/director line (`1984 [Book]` pop=0) falls through to the rich
+    // canonical anchor (`Nineteen Eighty-Four [Book]` pop=5M, `Dune [Book]` pop=5M).
+    const descPersonRe =
+      /(?:painted|written|directed|founded|created|composed|designed|novel|book|painting|artwork|film|movie|song|album)(?:\s+in\s+\d{4})?\s+by\s+(?:(?:(?:the|an?)\s+)?(?:[A-Za-zÀ-ÿ'-]+\s+){0,5}?(?:painter|artist|writer|author|novelist|director|filmmaker|composer|architect|entrepreneur|engineer|scientist|inventor|musician|poet|philosopher|sculptor|playwright|journalist)\s+)?([A-Z](?:\.|[a-zA-ZÀ-ÿ'-]+)(?:\s+(?:van|von|de|da|del|di|le|la|[A-Z](?:\.|[a-zA-ZÀ-ÿ'-]+))){1,3})/;
+    let anchorHit = anchorCandidates[0];
+    let extracted: string | undefined;
+    for (const cand of anchorCandidates.slice(0, 6)) {
+      const fac = cand.facets ?? '';
+      const desc = cand.description ?? '';
+      const descPersonMatch = descPersonRe.exec(desc)?.[1]?.trim();
+      const candExtracted =
+        ir.factoid.answerTypeHint === 'Person'
+          ? /(?:^|\|\s*)By:\s*([^|,]+)/i.exec(fac)?.[1]?.trim() || descPersonMatch
+          : ir.factoid.answerTypeHint === 'Place'
+            ? /(?:^|\|\s*)In:\s*([^|,]+)/i.exec(fac)?.[1]?.trim()
+            : undefined;
+      if (candExtracted && candExtracted.length >= 2) {
+        anchorHit = cand;
+        extracted = candExtracted;
+        break;
+      }
+    }
+    // Fallback: 1-hop ISO GQL factoid relation lookup (e.g. `SpaceX -[:Founder]-> Elon Musk`)
+    if (!extracted && liveGraph && anchorHit) {
+      const ansTypeObj =
+        ir.factoid.answerTypeHint === 'Person'
+          ? ontology.typesByPhrase.get('person')?.[0]
+          : ir.factoid.answerTypeHint === 'Place'
+            ? ontology.typesByPhrase.get('place')?.[0]
+            : undefined;
+      if (ansTypeObj) {
+        const factoidSpaces = [
+          ...new Set([
+            ...(anchorHit.spaceIds ?? []),
+            ...spaceRoute.spaceIds.slice(0, 4),
+          ]),
+        ].slice(0, 8);
+        const fPlans = compileFactoidToGql({
+          factoid: ir.factoid,
+          ontology,
+          answerType: ansTypeObj,
+          liveOntology: liveGraph,
+          useMultiPropEdge: true,
+          limit: 6,
+        });
+        if (fPlans[0] && factoidSpaces.length > 0) {
+          const fRows = await executeRelaySearchGql({
+            compiled: fPlans[0],
+            spaceIds: factoidSpaces,
+            relayOrigin: opts.relayOrigin,
+            relayToken: opts.relayToken,
+            fetchImpl: opts.fetchImpl,
+            timeoutMs: Math.min(900, waveTimeout),
+            signal: cancel.requestSignal,
+          });
+          const firstCell = fRows?.[0]?.cells[SYS.Name];
+          const firstName =
+            firstCell && (firstCell.type === 'scalar' || firstCell.type === 'value') && typeof firstCell.value === 'string'
+              ? firstCell.value.trim()
+              : firstCell && firstCell.type === 'entity' && typeof firstCell.name === 'string'
+                ? firstCell.name.trim()
+                : '';
+          if (firstName.length >= 2) extracted = firstName;
+        }
+      }
+    }
     if (extracted && extracted.length >= 2) {
       factoidAnswerKey = canonicalTitleKey(extracted);
       const ansTypeObj =
@@ -1359,14 +1483,36 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     }
 
     // Factoid direct answer boost (`"who directed Parasite"` -> `Bong Joon-ho [Person]` at #1)
+    const isPersonCand = cand.types.some(t =>
+      /person|artist|musician|author|writer|director|actor|scientist|politician|athlete|entrepreneur|composer/i.test(
+        t.name ?? '',
+      ),
+    );
+    const factoidAnchorNorm = ir.factoid ? canonicalTitleKey(ir.factoid.anchor) : '';
+    const factoidRoleCueRe =
+      ir.factoid?.relation === 'founder'
+        ? /\b(?:founder|co-founder|cofounder|founded|ceo)\b/i
+        : ir.factoid?.relation === 'director'
+          ? /\b(?:director|directed|filmmaker)\b/i
+          : ir.factoid?.relation === 'author'
+            ? /\b(?:author|writer|novelist|wrote)\b/i
+            : null;
+    const factoidPersonFallback =
+      ir.factoid?.answerTypeHint === 'Person' && factoidAnswerKey.length < 2 && factoidAnchorNorm.length >= 2
+        ? isPersonCand && fullHay.includes(factoidAnchorNorm) && (!factoidRoleCueRe || factoidRoleCueRe.test(fullHay))
+          ? 0.9
+          : !isPersonCand && (titleKey === factoidAnchorNorm || titleKey.startsWith(`${factoidAnchorNorm} `))
+            ? -0.45
+            : 0
+        : 0;
     const factoidAnswerBoost =
-      factoidAnswerKey.length >= 2
+      (factoidAnswerKey.length >= 2
         ? titleKey === factoidAnswerKey
           ? 2.2
           : titleKey.includes(factoidAnswerKey)
             ? 0.7
             : 0
-        : 0;
+        : 0) + factoidPersonFallback;
 
     // Distinctive non-location entity-name match (e.g. `"Bestia"` in `"Bestia Los Angeles"`)
     const distinctiveOverlap = distinctiveTokens.length > 0 ? tokenOverlapRatio(distinctiveTokens, cand.name) : 0;
@@ -1655,6 +1801,9 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
         name: c.name,
         score: c.score,
         typeIds: c.types.map(t => t.id),
+        typeNames: c.types.map(t => t.name),
+        hasDescription: (c.description ?? '').trim().length >= 12,
+        popularity: c.popularity,
       })),
       [canonicalTitleKey(ir.anchorEntities[0]!), canonicalTitleKey(ir.anchorEntities[1]!)],
       liveGraph,

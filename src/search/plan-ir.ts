@@ -439,6 +439,17 @@ export function parseNaturalLanguageIntent(rawQuery: string, ontology: DynamicOn
     return undefined;
   };
 
+  const PREP_WORDS = new Set(['for', 'of', 'about', 'on', 'with', 'against', 'regarding']);
+  const firstPrepIdx = headNormWords.findIndex((w, idx) => idx >= 1 && PREP_WORDS.has(w));
+  const rawTypeMatches: Array<{
+    readonly types: readonly IndexedOntologyType[];
+    readonly start: number;
+    readonly len: number;
+    readonly afterPrep: boolean;
+    readonly preserveLeadingModifier: boolean;
+    readonly preserveSpecificSubtype: boolean;
+  }> = [];
+
   if (allowTypeExtraction && headNormWords.length > 0) {
     for (let n = Math.min(3, headNormWords.length); n >= 1; n--) {
       for (let i = 0; i <= headNormWords.length - n; i++) {
@@ -474,13 +485,6 @@ export function parseNaturalLanguageIntent(rawQuery: string, ontology: DynamicOn
           !rawSliceWord.toLowerCase().endsWith('s');
         if (isSingleGenericPlaceWord || isSingularProperNoun) continue;
 
-        for (const t of hits) {
-          if (seenTypeIds.has(t.id)) continue;
-          seenTypeIds.add(t.id);
-          matchedTypes.push(t);
-          if (matchedTypes.length >= 3) break;
-        }
-
         const firstTypeWords = new Set(hits[0]!.label.toLowerCase().split(/\s+/).map(stemEnglishWord));
         const preserveLeadingModifier =
           n === 2 &&
@@ -488,10 +492,59 @@ export function parseNaturalLanguageIntent(rawQuery: string, ontology: DynamicOn
           !firstTypeWords.has(stemEnglishWord(slice[0]!)) &&
           !SUPERLATIVE_AND_FILLER_WORDS.has(slice[0]!);
         const preserveSpecificSubtype = n === 1 && SPECIFIC_SUBTYPE_SYNONYMS.has(key) && !firstTypeWords.has(key);
+        rawTypeMatches.push({
+          types: hits,
+          start: i,
+          len: n,
+          afterPrep: firstPrepIdx >= 0 && i > firstPrepIdx,
+          preserveLeadingModifier,
+          preserveSpecificSubtype,
+        });
         if (!preserveSpecificSubtype) {
           for (let k = preserveLeadingModifier ? i + 1 : i; k < i + n; k++) consumedIndices.add(k);
         }
       }
+    }
+
+    // English head-noun resolution:
+    //   1. If a type matched BEFORE a preposition (`"clinical trials for Alzheimer disease"`),
+    //      ignore types inside the post-prepositional modifier (`"disease"`) and restore their
+    //      words to qualifier tokens so the disease name stays in the search query.
+    //   2. If two adjacent `n=1` types appear before any preposition (`"nonprofit hospitals"`),
+    //      the rightmost noun (`"hospitals"`) is the English head noun and the left noun
+    //      (`"nonprofit"`) is an attributive modifier; prefer the head noun and keep the left
+    //      modifier in qualifier tokens.
+    const prePrepMatches = rawTypeMatches.filter(m => !m.afterPrep);
+    let activeMatches = prePrepMatches.length > 0 ? prePrepMatches : rawTypeMatches;
+    if (prePrepMatches.length > 0) {
+      for (const dropped of rawTypeMatches) {
+        if (dropped.afterPrep) {
+          for (let k = dropped.start; k < dropped.start + dropped.len; k++) consumedIndices.delete(k);
+        }
+      }
+    }
+    if (activeMatches.length >= 2) {
+      const sorted = [...activeMatches].sort((a, b) => a.start - b.start);
+      const last = sorted[sorted.length - 1]!;
+      const prev = sorted[sorted.length - 2]!;
+      if (
+        prev.len === 1 &&
+        last.len === 1 &&
+        prev.start + 1 === last.start &&
+        !/\b(and|or)\b/i.test(headSegment)
+      ) {
+        activeMatches = [last];
+        consumedIndices.delete(prev.start);
+      }
+    }
+    for (const m of activeMatches) {
+      for (const t of m.types) {
+        if (seenTypeIds.has(t.id)) continue;
+        seenTypeIds.add(t.id);
+        matchedTypes.push(t);
+        if (matchedTypes.length >= 3) break;
+      }
+      if (matchedTypes.length >= 3) break;
     }
   }
 
