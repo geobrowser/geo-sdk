@@ -713,10 +713,15 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     // `query: "biomedical research", typeIds: [Funder]`; `"particle physics laboratories"` ->
     // `query: "particle physics", typeIds: [Research facility]`) so entities that don't repeat their
     // own type synonym in their title still surface in ~100ms alongside Voyage-4 hybrid search.
+    const qualifierMatchesTopSpace = spaceRoute.scored
+      .slice(0, 2)
+      .some(s => s.name.trim().toLowerCase() === intent.qualifierPhrase.trim().toLowerCase());
     if (
       !canonicalLocPhrase &&
       !intent.creatorPhrase &&
-      intent.qualifierPhrase.length >= 2 &&
+      !intent.sortIntent &&
+      !qualifierMatchesTopSpace &&
+      intent.qualifierPhrase.length >= 4 &&
       intent.qualifierPhrase.toLowerCase() !== hybridQuery.toLowerCase()
     ) {
       hybridPromises.push(
