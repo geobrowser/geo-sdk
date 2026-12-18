@@ -1,6 +1,6 @@
 {
   "name": "@geoprotocol/geo-sdk",
-  "version": "3.0.0",
+  "version": "1.0.0-rc.1",
   "description": "Unified TypeScript SDK for Geo: on-chain spaces, governance & GRC-20 publishing plus off-chain Relay reads, ISO GQL, GeoQL, semantic search, branches, and x402.",
   "license": "MIT",
   "repository": {

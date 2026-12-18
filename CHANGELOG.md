@@ -1,5 +1,13 @@
 # @geoprotocol/geo-sdk
 
+## 1.0.0-rc.1
+
+### Major Changes
+
+- Unified `@geoprotocol/geo-sdk` onto the frozen **Geo API v1** (`/v1/*`) across both `createGeoClient` and `@geoprotocol/geo-sdk/search` (zero legacy `/v1/knowledge/*` or `/v1/files/upload` paths).
+- Added full v1 primitives: 4-kind `GeoReadScope` (`spaces | topic | branch | all`), `perspectives`, `topics`, `proposals` (including unified `reviews` and `PATCH`), `branches.query`, `spaces.{entities,iterateEntities,entity,blob}`, canonical `Geo-*` response headers (`Geo-Reading`, `Geo-Credits-Remaining`, `Geo-Query-Cost`), and `GeoQueryRefusalError` parsing for HTTP `422` `query_refused` envelopes.
+- Added zero-dependency `./types` and isolated `./onchain` entrypoints alongside the 11-type `geo-edit/v1` declarative edit builder (`./edit`), `./identity`, `./gql`, `./geoql`, `./x402`, and multi-space semantic/lexical search (`./search`).
+
 ## 0.21.0
 
 ### Minor Changes
