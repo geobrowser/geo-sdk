@@ -19,7 +19,11 @@ export function createGeoClient(paramsOrConfig) {
         }
         return onchain;
     }
-    return createRelayGeoClientImpl(paramsOrConfig);
+    const relay = createRelayGeoClientImpl(paramsOrConfig);
+    if (paramsOrConfig && 'onchain' in paramsOrConfig && paramsOrConfig.onchain !== undefined) {
+        return { ...relay, onchain: createOnchainGeoClientImpl(paramsOrConfig.onchain) };
+    }
+    return relay;
 }
 // ── On-chain Geo SDK exports (v0.x compatible) ──
 export { Account } from './src/account.js';

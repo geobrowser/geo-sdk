@@ -33,6 +33,18 @@
       "import": "./dist/index.js",
       "default": "./index.ts"
     },
+    "./types": {
+      "bun": "./src/relay/types.ts",
+      "types": "./src/relay/types.ts",
+      "import": "./dist/src/relay/types.js",
+      "default": "./src/relay/types.ts"
+    },
+    "./onchain": {
+      "bun": "./src/onchain.ts",
+      "types": "./src/onchain.ts",
+      "import": "./dist/src/onchain.js",
+      "default": "./src/onchain.ts"
+    },
     "./lite": {
       "bun": "./lite.ts",
       "types": "./lite.ts",
@@ -118,6 +130,14 @@
       ".": {
         "types": "./dist/index.d.ts",
         "import": "./dist/index.js"
+      },
+      "./types": {
+        "types": "./dist/src/relay/types.d.ts",
+        "import": "./dist/src/relay/types.js"
+      },
+      "./onchain": {
+        "types": "./dist/src/onchain.d.ts",
+        "import": "./dist/src/onchain.js"
       },
       "./lite": {
         "types": "./dist/lite.d.ts",
