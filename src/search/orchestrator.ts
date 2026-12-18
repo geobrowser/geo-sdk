@@ -397,6 +397,7 @@ interface CandidateAccumulator {
   matchesLocation: boolean;
   matchesCreator: boolean;
   matchesQualifier: boolean;
+  hasSportConflict: boolean;
   isSeedSelf: boolean;
   yearStatus: 'match' | 'mismatch' | 'unknown';
   violatesNegation: boolean;
@@ -1289,6 +1290,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
         matchesLocation: false,
         matchesCreator: false,
         matchesQualifier: false,
+        hasSportConflict: false,
         isSeedSelf: false,
         yearStatus: 'unknown',
         violatesNegation: false,
@@ -1645,12 +1647,12 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     }
 
     // Sport/league conflict guard (`"NBA teams in Texas"` vs MLB `"Texas Rangers"` or Cricket `"Texas Super Kings"`)
-    const sportConflictPenalty = hasSportLeagueConflict(
+    const hasSportConflict = hasSportLeagueConflict(
       normalizedQuery,
       `${cand.name} ${fullContext} ${[...cand.spaceNames].join(' ')}`,
-    )
-      ? -0.95
-      : 0;
+    );
+    cand.hasSportConflict = hasSportConflict;
+    const sportConflictPenalty = hasSportConflict ? -0.95 : 0;
 
     // Multi-space domain affinity (checks ALL touching spaceIds!)
     const spaceList = [...cand.spaceIds];
@@ -1772,6 +1774,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
   let orderedPool = cleanScored;
   if (hasAnyConstraint) {
     const matchesHardConstraints = (c: CandidateAccumulator): boolean => {
+      if (c.hasSportConflict) return false;
       if (hasTypeConstraint && !c.matchesPreferredType) return false;
       if (hasLocConstraint && !c.matchesLocation) return false;
       if (hasCreatorConstraint && !c.matchesCreator) return false;
@@ -1782,6 +1785,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
       return true;
     };
     const matchesPartial = (c: CandidateAccumulator): boolean => {
+      if (c.hasSportConflict) return false;
       if (hasTypeConstraint) return c.matchesPreferredType && c.yearStatus !== 'mismatch';
       return c.matchesLocation || c.matchesCreator || c.yearStatus === 'match';
     };
