@@ -218,6 +218,18 @@ const SPECIFIC_SUBTYPE_SYNONYMS = new Set([
   'izakaya',
   'roastery',
   'brewery',
+  'rapper',
+  'mc',
+  'dj',
+  'vocalist',
+  'songwriter',
+  'guitarist',
+  'drummer',
+  'pianist',
+  'producer',
+  'chef',
+  'novelist',
+  'poet',
   'anime',
   'documentary',
   'sculpture',
@@ -659,11 +671,24 @@ export function parseNaturalLanguageIntent(rawQuery: string, ontology: DynamicOn
     qualifierTokens.length = 0;
   }
   // Implicit temporal / sort-objective intent ("new books", "recent sci-fi movies",
-  // "latest AI models", "classic books", "underrated films") — strip recency/sort words
-  // from literal title qualifiers so "new books" never searches for "New" in book titles!
-  const RECENCY_TOKENS = new Set(['new', 'newest', 'recent', 'latest', 'current', 'upcoming']);
+  // "latest AI models", "new rappers", "classic books", "underrated films") — strip recency/sort
+  // words from literal title qualifiers so "new books" or "new rappers" never searches for "New"
+  // in titles! Only creative works / events / products get a hard `[nowYear - 3, nowYear + 1]`
+  // publication-year filter; People/Musicians/Venues keep `sortIntent: 'newest'` without a
+  // bogus birth/publication-year cutoff.
+  const RECENCY_TOKENS = new Set(['new', 'newest', 'recent', 'latest', 'current', 'upcoming', 'emerging']);
   const CLASSIC_TOKENS = new Set(['classic', 'vintage', 'retro', 'seminal']);
   const UNDERRATED_TOKENS = new Set(['underrated', 'obscure']);
+  const RECENCY_YEAR_ELIGIBLE_TYPES = new Set([
+    ...CREATIVE_WORK_TYPE_NAMES,
+    'event',
+    'festival',
+    'conference',
+    'product',
+    'hardware',
+    'podcast',
+    'episode',
+  ]);
   const NEW_PROPER_SECOND = new Set([
     'york',
     'orleans',
@@ -682,7 +707,7 @@ export function parseNaturalLanguageIntent(rawQuery: string, ontology: DynamicOn
     'guinea',
   ]);
   let sortIntent: SearchSortIntent | null = null;
-  if (matchedTypes.length > 0 && qualifierTokens.length > 0) {
+  if ((matchedTypes.length > 0 && qualifierTokens.length > 0) || qualifierTokens.length >= 2) {
     const keepQuals: string[] = [];
     for (let i = 0; i < qualifierTokens.length; i++) {
       const tok = qualifierTokens[i]!;
@@ -704,7 +729,10 @@ export function parseNaturalLanguageIntent(rawQuery: string, ontology: DynamicOn
     if (sortIntent) {
       qualifierTokens.length = 0;
       qualifierTokens.push(...keepQuals);
-      if (sortIntent === 'newest' && !yearRange) {
+      const isRecencyYearEligible =
+        matchedTypes.length > 0 &&
+        matchedTypes.some(t => RECENCY_YEAR_ELIGIBLE_TYPES.has(t.name.toLowerCase()));
+      if (sortIntent === 'newest' && !yearRange && isRecencyYearEligible) {
         const nowYear = new Date().getUTCFullYear();
         yearRange = { min: nowYear - 3, max: nowYear + 1 };
       }

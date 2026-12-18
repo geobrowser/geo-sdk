@@ -191,7 +191,12 @@ export class CircuitBreaker {
 }
 
 export function isAbortError(err: unknown): boolean {
-  return err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError');
+  if (err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError')) return true;
+  if (typeof err === 'object' && err !== null && 'name' in err) {
+    const name = (err as { name?: unknown }).name;
+    return name === 'AbortError' || name === 'TimeoutError';
+  }
+  return false;
 }
 
 export type CancellationPhase = 'active' | 'fallbacks_cancelled' | 'waves_completed' | 'request_aborted';
