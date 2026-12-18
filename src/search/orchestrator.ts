@@ -1545,7 +1545,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
 
     // Factoid direct answer boost (`"who directed Parasite"` -> `Bong Joon-ho [Person]` at #1)
     const isPersonCand = cand.types.some(t =>
-      /person|artist|musician|author|writer|director|actor|scientist|politician|athlete|entrepreneur|composer/i.test(
+      /person|artist|musician|author|writer|director|filmmaker|actor|scientist|politician|athlete|entrepreneur|composer|inventor|architect|painter|sculptor|philosopher/i.test(
         t.name ?? '',
       ),
     );
