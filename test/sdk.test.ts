@@ -9,12 +9,14 @@ import {
   DEFAULT_RELAY_URL,
   decodeEntityCardGeoqlPages,
   entityId,
+  GEO,
   GeoPaymentRequiredError,
   GeoQueryRefusalError,
   GeoRelayError,
   geoRef,
   isGeoQueryRefusal,
   isValidHexId,
+  isValidUuidV4,
   normalizeHexId,
   parseWhereRules,
   SYS,
@@ -50,11 +52,17 @@ describe('canonical EntityId derivation (bit-for-bit parity with entity_id.py)',
     expect(isValidHexId('12345678fffffffffffffffffffffffe')).toBe(true);
     expect(() => normalizeHexId('00000000000000000000000000000000')).toThrow('reserved sentinel');
     expect(() => normalizeHexId('12345678-ffff-ffff-ffff-ffffffffffff')).toThrow('reserved sentinel');
+    expect(isValidUuidV4(SPACE_ID)).toBe(true);
+    expect(isValidUuidV4('10101010101011108110101010101010')).toBe(false);
+    expect(isValidUuidV4('10101010101041100110101010101010')).toBe(false);
+    expect(SYS.SubpropertyOf).toBe('1d38a0e6447641b09863feebd4d9c0dd');
+    expect(SYS.SpaceSubspace).toBe('2a9be1e40ceb4eccb637604c8125831d');
   });
 });
 
-describe('createEdit declarative geo-graph-edit/v1 builder', () => {
-  test('builds valid geo-graph-edit/v1 JSON with handles, values, references, qualifiers, and expectedHead', () => {
+describe('createEdit declarative geo-edit/v1 builder', () => {
+  test('builds valid geo-edit/v1 JSON with handles, values, references, qualifiers, and expectedHead', () => {
+    const stmtId = '77777777777747778777777777777777';
     const edit = createEdit()
       .entity('$station', e =>
         e
@@ -62,17 +70,38 @@ describe('createEdit declarative geo-graph-edit/v1 builder', () => {
           .name('Mauna Loa Observatory')
           .description('Atmospheric baseline station.')
           .setValue(PROP_ID, 3397, 'number', [{ property: 'sys.ValidFrom', value: '1957-01-01', valueType: 'date' }])
+          .putValue('geo.Cover', { lon: -155.5763, lat: 19.5362, alt: 3397 }, 'point')
+          .setValue(PROP_ID, '2026-12-18T00:00:00Z', 'instant')
           .setReference(SYS.Type, ENTITY_ID),
       )
-      .entity(ENTITY_ID, e => e.remove(PROP_ID))
+      .entity(ENTITY_ID, e => e.unset(PROP_ID).deactivateStatement(PROP_ID, stmtId))
       .whenExpectedHead(12)
       .build();
 
-    expect(edit.format).toBe('geo-graph-edit/v1');
+    expect(edit.format).toBe('geo-edit/v1');
     expect(edit.when).toEqual({ expectedHead: 12 });
     expect(edit.entities.$station?.name).toBe('Mauna Loa Observatory');
-    expect(edit.entities.$station?.statements?.length).toBe(2);
-    expect(edit.entities[ENTITY_ID]?.statements).toEqual([{ property: PROP_ID, remove: true }]);
+    expect(edit.entities.$station?.statements?.length).toBe(4);
+    expect(edit.entities.$station?.statements?.[1]).toEqual({
+      property: GEO.Cover,
+      op: 'put',
+      value: { lon: -155.5763, lat: 19.5362, alt: 3397 },
+      valueType: 'point',
+    });
+    expect(edit.entities[ENTITY_ID]?.statements).toEqual([
+      { property: PROP_ID, remove: true },
+      { property: PROP_ID, remove: true, statementId: stmtId },
+    ]);
+    expect(() =>
+      createEdit().entity(ENTITY_ID, e => {
+        e.setValue('geo.UnknownAlias', 'x', 'text');
+      }),
+    ).toThrow('Unknown geo.* property alias');
+    expect(() =>
+      createEdit().entity(ENTITY_ID, e => {
+        (e.remove as unknown as (p: string, t: string) => unknown)(PROP_ID, ENTITY_ID);
+      }),
+    ).toThrow('deactivateStatement');
   });
 });
 

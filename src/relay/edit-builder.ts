@@ -1,14 +1,15 @@
 /**
- * Ergonomic builder for declarative `geo-graph-edit/v1` payloads accepted by Geo Relay.
+ * Ergonomic builder for declarative `geo-edit/v1` payloads accepted by Geo Relay.
  */
 
-import { isValidHexId, normalizeHexId } from './identity.js';
+import { GEO, isValidHexId, normalizeHexId } from './identity.js';
 import type {
   GeoEditEntitySpec,
   GeoEditQualifierSpec,
   GeoEditStatementSpec,
+  GeoEditV1,
+  GeoEditValueInput,
   GeoEditValueType,
-  GeoGraphEditV1,
 } from './types.js';
 
 function normalizeEntityKey(key: string): string {
@@ -22,7 +23,18 @@ function normalizeEntityKey(key: string): string {
 
 function normalizePropertyRef(prop: string): string {
   const trimmed = prop.trim();
-  if (trimmed.startsWith('sys.') || trimmed.startsWith('geo.')) return trimmed;
+  if (trimmed.startsWith('sys.')) return trimmed;
+  if (trimmed.startsWith('geo.')) {
+    const key = trimmed.slice('geo.'.length);
+    if (Object.hasOwn(GEO, key)) {
+      return GEO[key as keyof typeof GEO];
+    }
+    throw new Error(
+      `Unknown geo.* property alias "${trimmed}"; pass a 32-hex property ID or one of: ${Object.keys(GEO)
+        .map(k => `geo.${k}`)
+        .join(', ')}`,
+    );
+  }
   return normalizeHexId(trimmed, 'propertyId');
 }
 
@@ -67,12 +79,29 @@ export class GeoEntityBuilder {
 
   setValue(
     property: string,
-    value: string | number | boolean,
+    value: GeoEditValueInput,
     valueType: GeoEditValueType,
     qualifiers?: readonly GeoEditQualifierSpec[],
   ): this {
     this.#spec.statements.push({
       property: normalizePropertyRef(property),
+      value,
+      valueType,
+      ...(qualifiers?.length ? { qualifiers: [...qualifiers] } : {}),
+    });
+    return this;
+  }
+
+  /** Appends a multi-valued statement (`op: 'put'`) without replacing existing statements on `property`. */
+  putValue(
+    property: string,
+    value: GeoEditValueInput,
+    valueType: GeoEditValueType,
+    qualifiers?: readonly GeoEditQualifierSpec[],
+  ): this {
+    this.#spec.statements.push({
+      property: normalizePropertyRef(property),
+      op: 'put',
       value,
       valueType,
       ...(qualifiers?.length ? { qualifiers: [...qualifiers] } : {}),
@@ -89,13 +118,45 @@ export class GeoEntityBuilder {
     return this;
   }
 
-  remove(property: string, target?: string): this {
+  /** Appends a reference statement (`op: 'put'`) without replacing existing references on `property`. */
+  putReference(property: string, target: string, qualifiers?: readonly GeoEditQualifierSpec[]): this {
+    this.#spec.statements.push({
+      property: normalizePropertyRef(property),
+      op: 'put',
+      target: normalizeTargetRef(target),
+      ...(qualifiers?.length ? { qualifiers: [...qualifiers] } : {}),
+    });
+    return this;
+  }
+
+  /** Clears all statements on `(entity, property)` (cell unset). */
+  unset(property: string): this {
     this.#spec.statements.push({
       property: normalizePropertyRef(property),
       remove: true,
-      ...(target ? { target: normalizeTargetRef(target) } : {}),
     });
     return this;
+  }
+
+  /** Deactivates one specific statement by its 32-hex `statementId` without clearing other values on `property`. */
+  deactivateStatement(property: string, statementId: string): this {
+    this.#spec.statements.push({
+      property: normalizePropertyRef(property),
+      remove: true,
+      statementId: normalizeHexId(statementId, 'statementId'),
+    });
+    return this;
+  }
+
+  /** Alias for `unset(property)`. Use `deactivateStatement(property, statementId)` to remove a single statement. */
+  remove(property: string, ...extra: never[]): this {
+    if (extra.length > 0) {
+      throw new Error(
+        'remove(property) clears the entire property cell and does not accept a target; ' +
+          'use deactivateStatement(property, statementId) to deactivate a single statement',
+      );
+    }
+    return this.unset(property);
   }
 }
 
@@ -124,7 +185,7 @@ export class GeoEditBuilder {
     return this;
   }
 
-  build(): GeoGraphEditV1 {
+  build(): GeoEditV1 {
     const entities: Record<string, GeoEditEntitySpec> = {};
     for (const [key, spec] of this.#entities.entries()) {
       const out: {
@@ -140,14 +201,14 @@ export class GeoEditBuilder {
       entities[key] = out;
     }
     return {
-      format: 'geo-graph-edit/v1',
+      format: 'geo-edit/v1',
       entities,
       ...(this.#expectedHead !== undefined ? { when: { expectedHead: this.#expectedHead } } : {}),
     };
   }
 }
 
-/** Creates a fluent builder for declarative `geo-graph-edit/v1` payloads. */
+/** Creates a fluent builder for declarative `geo-edit/v1` payloads. */
 export function createEdit(): GeoEditBuilder {
   return new GeoEditBuilder();
 }

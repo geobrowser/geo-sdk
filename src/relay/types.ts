@@ -623,30 +623,61 @@ export interface GeoSearchResponse {
   readonly hint?: string;
 }
 
-export type GeoEditValueType = 'text' | 'number' | 'boolean' | 'date' | 'time' | 'datetime' | 'point' | 'url';
+export type GeoEditValueType =
+  | 'text'
+  | 'number'
+  | 'integer'
+  | 'decimal'
+  | 'boolean'
+  | 'date'
+  | 'instant'
+  | 'point'
+  | 'bytes'
+  | 'content'
+  | 'reference'
+  | 'url';
+
+export interface GeoEditPointValue {
+  readonly lon: number;
+  readonly lat: number;
+  readonly alt?: number;
+}
+
+export interface GeoEditInstantObjectValue {
+  readonly seconds: number | string;
+  readonly nanoseconds?: number;
+}
+
+export type GeoEditValueInput = string | number | boolean | GeoEditPointValue | GeoEditInstantObjectValue;
 
 export interface GeoEditQualifierSpec {
   readonly property: string;
-  readonly value: string | number | boolean;
+  readonly value: GeoEditValueInput;
   readonly valueType: GeoEditValueType;
 }
 
 export type GeoEditStatementSpec =
   | {
       readonly property: string;
-      readonly value: string | number | boolean;
+      readonly op?: 'set' | 'put';
+      readonly value: GeoEditValueInput;
       readonly valueType: GeoEditValueType;
       readonly qualifiers?: readonly GeoEditQualifierSpec[];
     }
   | {
       readonly property: string;
+      readonly op?: 'set' | 'put';
       readonly target: string;
       readonly qualifiers?: readonly GeoEditQualifierSpec[];
     }
   | {
       readonly property: string;
       readonly remove: true;
-      readonly target?: string;
+    }
+  | {
+      readonly property: string;
+      readonly remove: true;
+      readonly statementId: string;
     };
 
 export interface GeoEditEntitySpec {
@@ -656,11 +687,17 @@ export interface GeoEditEntitySpec {
   readonly statements?: readonly GeoEditStatementSpec[];
 }
 
-export interface GeoGraphEditV1 {
-  readonly format: 'geo-graph-edit/v1';
+export interface GeoEditV1 {
+  readonly format: 'geo-edit/v1';
   readonly entities: Readonly<Record<string, GeoEditEntitySpec>>;
   readonly when?: { readonly expectedHead: number };
 }
+
+/**
+ * @deprecated Use `GeoEditV1` (`format: 'geo-edit/v1'`). Relay still accepts `'geo-graph-edit/v1'`
+ * as a backwards-compatible input alias.
+ */
+export type GeoGraphEditV1 = GeoEditV1 | (Omit<GeoEditV1, 'format'> & { readonly format: 'geo-graph-edit/v1' });
 
 export interface GeoBranchEditResult {
   readonly headSeq?: number;

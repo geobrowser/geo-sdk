@@ -35,6 +35,7 @@ export {
   GEO,
   geoRef,
   isValidHexId,
+  isValidUuidV4,
   normalizeHexId,
   ONTOLOGY_SPACE_ID,
   randomUuidHex,

@@ -17,7 +17,11 @@ export const SYS = {
   Description: '9b1f76ff9711404c861e59dc3fa7d037',
   Property: '01412f8381894ab1836565c7fd358cc1',
   TargetTypes: '9eea393f17dd4971a62ea603e8bfec20',
+  SubpropertyOf: '1d38a0e6447641b09863feebd4d9c0dd',
+  /** Alias for `SubpropertyOf`. */
+  SubPropertyOf: '1d38a0e6447641b09863feebd4d9c0dd',
   ValueType: '6d29d57849bb4959baf72cc696b1671a',
+  SpaceSubspace: '2a9be1e40ceb4eccb637604c8125831d',
 } as const;
 
 export const GEO = {
@@ -55,6 +59,15 @@ export function normalizeHexId(raw: string, field = 'id'): string {
 export function isValidHexId(raw: string): boolean {
   const cleaned = raw.trim().replaceAll('-', '').toLowerCase();
   return HEX32_RE.test(cleaned) && !isReservedSentinelHex(cleaned);
+}
+
+/** Returns true when `raw` is a valid non-sentinel RFC 9562 UUIDv4 (version 4, variant 10xx). */
+export function isValidUuidV4(raw: string): boolean {
+  const cleaned = raw.trim().replaceAll('-', '').toLowerCase();
+  if (!HEX32_RE.test(cleaned) || isReservedSentinelHex(cleaned)) return false;
+  if (cleaned[12] !== '4') return false;
+  const variant = cleaned[16];
+  return variant === '8' || variant === '9' || variant === 'a' || variant === 'b';
 }
 
 /** Formats a 32-hex ID as a standard dashed UUID string. */
