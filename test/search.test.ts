@@ -44,12 +44,12 @@ import {
   resolveCreatorEdgeIds,
   resolveOntologySortalRoot,
   SearchCancellationTree,
-  selectRelevantSpaces,
-  selectTraversalSpaces,
   SearchPipelineTracker,
   SingleflightGroup,
   selectCoherentComparePair,
+  selectRelevantSpaces,
   selectTopOntologyRoutedSpaces,
+  selectTraversalSpaces,
   setCachedLiveOntologyGraphForTests,
   shouldTriggerCrossEncoderRerank,
   smartSearch,
@@ -415,7 +415,7 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
     });
   });
 
-  test('unified LiveOntologyGraph (1-RTT GET /v1/knowledge/ontology), ascending typeIds[], cross-lingual & coherent compare', async () => {
+  test('unified LiveOntologyGraph (1-RTT GET /v1/ontology), ascending typeIds[], cross-lingual & coherent compare', async () => {
     const orgId = 'ffffffff111141118111111111111111';
     const companyId = '22222222111141118111111111111111';
     const nonprofitId = 'aaaaaaaa111141118111111111111111';
@@ -444,7 +444,10 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
         force: true,
         relayOrigin: 'https://relay.example.test',
         fetchImpl: (async url => {
-          expect(String(url)).toBe('https://relay.example.test/v1/knowledge/ontology');
+          if (String(url).includes('/v1/spaces?')) {
+            return new Response(JSON.stringify({ spaces: [] }), { status: 200 });
+          }
+          expect(String(url)).toBe('https://relay.example.test/v1/ontology');
           ontologyGetCount++;
           return new Response(JSON.stringify(mockSchema), { status: 200 });
         }) as typeof fetch,
@@ -526,7 +529,7 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
       const geo = createGeoClient({
         relayUrl: 'https://relay.example.test',
         fetch: (async (url, init) => {
-          if (String(url).endsWith('/v1/knowledge/ontology')) {
+          if (String(url).endsWith('/v1/ontology')) {
             return new Response(JSON.stringify(mockSchema), { status: 200 });
           }
           const body = JSON.parse(String(init?.body ?? '{}')) as { typeIds?: string[] };
@@ -1741,7 +1744,7 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
           spaceIds?: string[];
           params?: Record<string, unknown>;
         };
-        if (String(url).includes('/v1/knowledge/query')) {
+        if (String(url).includes('/v1/query')) {
           gqlSpacesSeen = body.spaceIds ?? [];
           gqlParamsSeen = body.params ?? {};
           return new Response(
@@ -2105,7 +2108,6 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
     expect(retryQueries).toEqual(['nba', 'NBA teams']);
     expect(retryHits[0]?.name).toBe('Los Angeles Lakers');
   });
-
   test('local nyc routing, newly piped domain synonyms, geo-Space location facets, dedup & GQL SYS.Name recovery', async () => {
     const museumsSpace = '3067e6dc3e64421c98b4574cbc867160';
     const londonSpace = '502ef985a6f7483ebf8475839b41ab7b';
@@ -2208,7 +2210,7 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
       relayToken: 'test-token',
       fetchImpl: (async (url, init) => {
         const u = String(url);
-        if (u.endsWith('/v1/knowledge/query')) {
+        if (u.endsWith('/v1/query')) {
           return new Response(JSON.stringify({ ok: true, rows: [] }), {
             status: 200,
             headers: { 'content-type': 'application/json' },
@@ -2268,9 +2270,9 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
       query: 'films directed by Christopher Nolan',
       liveGraph: graph,
       relayToken: 'test-token',
-      fetchImpl: (async (url) => {
+      fetchImpl: (async url => {
         const u = String(url);
-        if (u.endsWith('/v1/knowledge/query')) {
+        if (u.endsWith('/v1/query')) {
           return new Response(
             JSON.stringify({
               ok: true,
@@ -2525,7 +2527,9 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
     const dbIntent = parseNaturalLanguageIntent('open source databases', ont3);
     expect(dbIntent.matchedTypes[0]?.name).toBe('Software');
     expect(dbIntent.qualifierTokens).toContain('databases');
-    expect(parseNaturalLanguageIntent(normalizeCrossLingualQuery('日本の映画'), ont3).matchedTypes[0]?.name).toBe('Film');
+    expect(parseNaturalLanguageIntent(normalizeCrossLingualQuery('日本の映画'), ont3).matchedTypes[0]?.name).toBe(
+      'Film',
+    );
     const seoulCafe = parseNaturalLanguageIntent(normalizeCrossLingualQuery('서울 카페'), ont3);
     expect(seoulCafe.matchedTypes[0]?.name).toBe('Cafe');
     expect(seoulCafe.locationPhrase).toBe('Seoul');

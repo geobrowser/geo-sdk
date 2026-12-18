@@ -723,7 +723,7 @@ export function buildLiveOntologyGraph(opts: {
   };
 }
 
-/** Builds a `LiveOntologyGraph` directly from Relay's `GET /v1/knowledge/ontology` response. */
+/** Builds a `LiveOntologyGraph` directly from Relay's `GET /v1/ontology` response. */
 export function buildLiveOntologyGraphFromSchema(
   schema: GeoOntologySchema,
   loadedAt?: number,
@@ -1095,7 +1095,7 @@ async function runPaginatedOntologyGql(opts: {
       limit: 250,
     };
     if (cursor) body.cursor = cursor;
-    const res = await opts.fetchImpl(`${opts.relayOrigin}/v1/knowledge/query`, {
+    const res = await opts.fetchImpl(`${opts.relayOrigin}/v1/query`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -1130,7 +1130,7 @@ function extractHexField(val: unknown): string {
 
 /**
  * Warms the live Ontology Taxonomy & Property DAG (`Ontology` Space `666b6cf3...`):
- *   1. Fast path (1 anonymous HTTP GET): `GET /v1/knowledge/ontology` (`~15ms` cached in Relay RAM,
+ *   1. Fast path (1 anonymous HTTP GET): `GET /v1/ontology` (`~15ms` cached in Relay RAM,
  *      zero bearer token required when Relay emits `subtypeEdges` + full 534+ Types).
  *   2. Automatic fallback: 3 parallel paginated ISO GQL calls when connected to an older Relay node.
  */
@@ -1154,17 +1154,17 @@ export async function warmLiveOntologyGraph(opts?: {
   const timeoutMs = opts?.timeoutMs ?? 2_000;
 
   return ontologyWarmSingleflight.run(relayOrigin, async () => {
-    // 1. Try 1-RTT anonymous `GET /v1/knowledge/ontology` + public Space catalog in parallel
+    // 1. Try 1-RTT anonymous `GET /v1/ontology` + public Space catalog in parallel
     try {
       const headers: Record<string, string> = { accept: 'application/json' };
       if (relayToken) headers.authorization = `Bearer ${relayToken}`;
       const [res, spacesRes] = await Promise.all([
-        fetchImpl(`${relayOrigin}/v1/knowledge/ontology`, {
+        fetchImpl(`${relayOrigin}/v1/ontology`, {
           method: 'GET',
           headers,
           signal: AbortSignal.timeout(timeoutMs),
         }),
-        fetchImpl(`${relayOrigin}/v1/knowledge/spaces?scope=public&limit=3000`, {
+        fetchImpl(`${relayOrigin}/v1/spaces?kind=onchain&limit=3000`, {
           method: 'GET',
           headers,
           signal: AbortSignal.timeout(timeoutMs),

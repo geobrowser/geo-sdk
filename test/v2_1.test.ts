@@ -109,16 +109,16 @@ describe('@geoprotocol/geo-sdk v2.1.0 APIs', () => {
         const body = typeof init?.body === 'string' ? init.body : undefined;
         calls.push({ url, method, headers, body });
 
-        if (url.endsWith('/v1/knowledge/entities/batch')) {
+        if (url.endsWith('/v1/entities/batch')) {
           return Response.json({ spaceIds: [SPACE_A, SPACE_B], entities: [] });
         }
-        if (url.endsWith('/v1/knowledge/search') && method === 'POST') {
+        if (url.endsWith('/v1/search') && method === 'POST') {
           return Response.json({ query: 'rust', spaceId: SPACE_A, results: [] });
         }
-        if (url.includes('/v1/knowledge/query?dryRun=true')) {
+        if (url.includes('/v1/query?dryRun=true')) {
           return Response.json({ ok: true, explain: true, dryRun: true, kind: 'gql', spaceIds: [SPACE_A] });
         }
-        if (url.endsWith('/v1/knowledge/subscribe')) {
+        if (url.endsWith('/v1/subscribe')) {
           const sse =
             'retry: 3000\n\n' +
             'id: 1\nevent: snapshot\ndata: {"seq":1,"kind":"gql","etag":"\\"g-1\\"","result":{"rowCount":1}}\n\n' +
@@ -177,12 +177,12 @@ describe('@geoprotocol/geo-sdk v2.1.0 APIs', () => {
             maxAmountRequired: '20000000',
             asset: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
             payTo: '0x3Ed6F949129f60F921b4b41C6665D40AF6302526',
-            resource: '/v1/knowledge/query',
+            resource: '/v1/query',
             maxTimeoutSeconds: 60,
           },
         ],
       },
-      { url: 'https://relay.geobrowser.io/v1/knowledge/query', path: '/v1/knowledge/query', method: 'POST' },
+      { url: 'https://relay.geobrowser.io/v1/query', path: '/v1/query', method: 'POST' },
     );
     expect(typeof okProof).toBe('string');
     const decoded = JSON.parse(Buffer.from(okProof!, 'base64').toString('utf8'));
@@ -202,11 +202,11 @@ describe('@geoprotocol/geo-sdk v2.1.0 APIs', () => {
             maxAmountRequired: '50000000',
             asset: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
             payTo: '0x3Ed6F949129f60F921b4b41C6665D40AF6302526',
-            resource: '/v1/knowledge/query',
+            resource: '/v1/query',
           },
         ],
       },
-      { url: 'https://relay.geobrowser.io/v1/knowledge/query', path: '/v1/knowledge/query', method: 'POST' },
+      { url: 'https://relay.geobrowser.io/v1/query', path: '/v1/query', method: 'POST' },
     );
     expect(refused).toBeNull();
   });
@@ -251,7 +251,7 @@ describe('@geoprotocol/geo-sdk v2.1.0 APIs', () => {
             daily: [{ day: '2026-12-11', units: 125, requests: 12 }],
           });
         }
-        if (url.endsWith('/v1/files/upload')) {
+        if (url.endsWith('/v1/files')) {
           uploadAttempts += 1;
           if (!headers.get('payment-signature')) {
             return Response.json(
@@ -265,7 +265,7 @@ describe('@geoprotocol/geo-sdk v2.1.0 APIs', () => {
                     maxAmountRequired: '20000000',
                     asset: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
                     payTo: '0x3Ed6F949129f60F921b4b41C6665D40AF6302526',
-                    resource: '/v1/files/upload',
+                    resource: '/v1/files',
                   },
                 ],
               },
@@ -355,7 +355,7 @@ describe('@geoprotocol/geo-sdk v2.1.0 APIs', () => {
             expiresAt: null,
           });
         }
-        if (url.endsWith(`/v1/knowledge/spaces/${SPACE_A}/edits`) && method === 'POST') {
+        if (url.endsWith(`/v1/spaces/${SPACE_A}/edits`) && method === 'POST') {
           return Response.json({
             mode: 'change_request',
             spaceId: SPACE_A,
@@ -375,7 +375,7 @@ describe('@geoprotocol/geo-sdk v2.1.0 APIs', () => {
             createdAt: 1765490000,
           });
         }
-        if (url.endsWith('/v1/knowledge/subscribe')) {
+        if (url.endsWith('/v1/subscribe')) {
           return new Response(
             'id: 7\nevent: synced\ndata: {"seq":7,"kind":"gql","etag":"\\"g-abc\\"","unchanged":true}\n\n',
             { status: 200, headers: { 'Content-Type': 'text/event-stream' } },

@@ -18,18 +18,26 @@ export { createGeoClient as createOnchainGeoClient } from './src/client.js';
 export { createGeoClient as createRelayGeoClient } from './src/relay/client.js';
 
 export type UnifiedGeoClientOptions = GeoClientOptions & CreateGeoClientParams;
+export type ComposedGeoClientOptions = GeoClientOptions & {
+  /** Optional isolated on-chain GRC-20 v2 client config attached as `geo.onchain` (zero key collision). */
+  readonly onchain?: CreateGeoClientParams;
+  readonly network?: never;
+};
 export type UnifiedGeoClient = GeoClient &
   Omit<Client, 'entities'> & {
     /** Explicit handle to the on-chain client (including `onchain.entities.delete(...)`). */
     readonly onchain: Client;
   };
+export type ComposedGeoClient = GeoClient & {
+  readonly onchain?: Client;
+};
 
-export function createGeoClient(config?: GeoClientOptions & { network?: never }): GeoClient;
+export function createGeoClient(config?: ComposedGeoClientOptions): ComposedGeoClient;
 export function createGeoClient(params: UnifiedGeoClientOptions & { relayUrl: string }): UnifiedGeoClient;
 export function createGeoClient(params: CreateGeoClientParams): Client;
 export function createGeoClient(
-  paramsOrConfig?: (GeoClientOptions & { network?: never }) | UnifiedGeoClientOptions | CreateGeoClientParams,
-): GeoClient | UnifiedGeoClient | Client {
+  paramsOrConfig?: ComposedGeoClientOptions | UnifiedGeoClientOptions | CreateGeoClientParams,
+): ComposedGeoClient | UnifiedGeoClient | Client {
   if (paramsOrConfig && 'network' in paramsOrConfig && paramsOrConfig.network !== undefined) {
     const onchain = createOnchainGeoClientImpl(paramsOrConfig as CreateGeoClientParams);
     if ('relayUrl' in paramsOrConfig && typeof paramsOrConfig.relayUrl === 'string') {
@@ -39,7 +47,11 @@ export function createGeoClient(
     }
     return onchain;
   }
-  return createRelayGeoClientImpl(paramsOrConfig as GeoClientOptions | undefined);
+  const relay = createRelayGeoClientImpl(paramsOrConfig as GeoClientOptions | undefined);
+  if (paramsOrConfig && 'onchain' in paramsOrConfig && paramsOrConfig.onchain !== undefined) {
+    return { ...relay, onchain: createOnchainGeoClientImpl(paramsOrConfig.onchain) };
+  }
+  return relay;
 }
 
 // ── On-chain Geo SDK exports (v0.x compatible) ──

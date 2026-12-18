@@ -586,12 +586,7 @@ export function parseNaturalLanguageIntent(rawQuery: string, ontology: DynamicOn
       const last = sorted[sorted.length - 1]!;
       const prev = sorted[sorted.length - 2]!;
       const gap = last.start - (prev.start + prev.len);
-      if (
-        prev.len === 1 &&
-        gap >= 0 &&
-        gap <= 2 &&
-        !/\b(and|or|vs\.?|versus)\b/i.test(headSegment)
-      ) {
+      if (prev.len === 1 && gap >= 0 && gap <= 2 && !/\b(and|or|vs\.?|versus)\b/i.test(headSegment)) {
         activeMatches = [last];
         for (let k = prev.start; k < prev.start + prev.len; k++) consumedIndices.delete(k);
       }
@@ -842,8 +837,7 @@ export function parseNaturalLanguageIntent(rawQuery: string, ontology: DynamicOn
       qualifierTokens.length = 0;
       qualifierTokens.push(...keepQuals);
       const isRecencyYearEligible =
-        matchedTypes.length > 0 &&
-        matchedTypes.some(t => RECENCY_YEAR_ELIGIBLE_TYPES.has(t.name.toLowerCase()));
+        matchedTypes.length > 0 && matchedTypes.some(t => RECENCY_YEAR_ELIGIBLE_TYPES.has(t.name.toLowerCase()));
       if (sortIntent === 'newest' && !yearRange && isRecencyYearEligible) {
         const nowYear = new Date().getUTCFullYear();
         yearRange = { min: nowYear - 3, max: nowYear + 1 };

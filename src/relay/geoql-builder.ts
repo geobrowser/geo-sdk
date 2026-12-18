@@ -48,7 +48,7 @@ function inferValueType(value: GeoJsonValue, targetName: string | null): string 
 }
 
 /**
- * Decodes `POST /v1/knowledge/geoql` result pages from `buildEntityCardGeoql` into a structured
+ * Decodes `POST /v1/geoql` result pages from `buildEntityCardGeoql` into a structured
  * `GeoEntityCard` (matching Relay's `formatEntityPages` column layout).
  *
  * GeoDB `entity` card columns:

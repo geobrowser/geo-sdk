@@ -11,7 +11,7 @@
  *   - Injection-safe, `NULL`-safe ISO GQL compiler & row decoder (`compileSearchIntentToGql`, ...)
  *   - Calibrated DBSF scorer, non-double-counted hybrid wave splitter, and Type-Aware MMR
  *   - Gated `voyage-rerank-2.5-lite` cross-encoder & speculative IR decomposer
- *   - Circuit-breaker-protected Relay `/v1/knowledge/search` semantic/hybrid transport
+ *   - Circuit-breaker-protected Relay `/v1/search` semantic/hybrid transport
  */
 
 import { isValidHexId, normalizeHexId } from '../relay/identity.js';
@@ -91,7 +91,7 @@ function readServerEnv(key: string): string {
 }
 
 /**
- * Executes GeoDB Voyage-4 RaBitQ vector / hybrid / BM25 search via Relay (`POST /v1/knowledge/search`)
+ * Executes GeoDB Voyage-4 RaBitQ vector / hybrid / BM25 search via Relay (`POST /v1/search`)
  * with circuit-breaker protection and sanitized `matchedLegs` (`1 | 2 | 3` only).
  */
 export async function queryRelaySemanticSearch(opts: {
@@ -117,7 +117,7 @@ export async function queryRelaySemanticSearch(opts: {
   readonly untypedFallbackQuery?: string;
   readonly alignOntology?: boolean;
   readonly nameOnly?: boolean;
-  /** Optional seed entity UUID for 0ms stored-vector similarity (`POST /v1/knowledge/search`). */
+  /** Optional seed entity UUID for 0ms stored-vector similarity (`POST /v1/search`). */
   readonly similarToEntityId?: string;
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
@@ -282,7 +282,7 @@ export async function queryRelaySemanticSearch(opts: {
     const requestSignal = opts.signal ? AbortSignal.any([opts.signal, timeoutSignal]) : timeoutSignal;
 
     try {
-      let res = await f(`${relayOrigin}/v1/knowledge/search`, {
+      let res = await f(`${relayOrigin}/v1/search`, {
         method: 'POST',
         headers,
         body: JSON.stringify(body),
@@ -299,7 +299,7 @@ export async function queryRelaySemanticSearch(opts: {
         };
         delete untypedBody.typeId;
         delete untypedBody.typeIds;
-        res = await f(`${relayOrigin}/v1/knowledge/search`, {
+        res = await f(`${relayOrigin}/v1/search`, {
           method: 'POST',
           headers,
           body: JSON.stringify(untypedBody),
@@ -313,7 +313,7 @@ export async function queryRelaySemanticSearch(opts: {
         if (!requestSignal.aborted) {
           await new Promise<void>(resolve => setTimeout(resolve, 250));
           if (!requestSignal.aborted) {
-            res = await f(`${relayOrigin}/v1/knowledge/search`, {
+            res = await f(`${relayOrigin}/v1/search`, {
               method: 'POST',
               headers,
               body: JSON.stringify(body),
@@ -361,7 +361,7 @@ export async function queryRelaySemanticSearch(opts: {
         };
         delete untypedBody.typeId;
         delete untypedBody.typeIds;
-        const retryRes = await f(`${relayOrigin}/v1/knowledge/search`, {
+        const retryRes = await f(`${relayOrigin}/v1/search`, {
           method: 'POST',
           headers,
           body: JSON.stringify(untypedBody),

@@ -4,11 +4,11 @@
  * Narrowing initial node search (`mode: 'hybrid'` / `mode: 'vector'`) to relevant curated Spaces
  * eliminates cross-region WAN fan-out to bulk dataset shards (`sjc`/`fra`) and cuts `nyc` scan
  * work from 2,354 Spaces down to the relevant subset (typically 4–24 Spaces, capped only by
- * Relay's wire limit of 32). Graph traversal (`POST /v1/knowledge/query`) then expands across the
+ * Relay's wire limit of 32). Graph traversal (`POST /v1/query`) then expands across the
  * full cross-Space join neighborhood so edges crossing Spaces are never missed.
  */
 
-import { normalizeHexId, isValidHexId } from '../relay/identity.js';
+import { isValidHexId, normalizeHexId } from '../relay/identity.js';
 import {
   expandLocationAdminVariants,
   foldDiacritics,
@@ -16,7 +16,12 @@ import {
   normalizeLocationSync,
   SUBCITY_PARENT_REGION,
 } from './lexicon.js';
-import type { DynamicOntologyIndex, IndexedOntologyType, LiveOntologyGraph, LiveOntologySpaceRecord } from './ontology.js';
+import type {
+  DynamicOntologyIndex,
+  IndexedOntologyType,
+  LiveOntologyGraph,
+  LiveOntologySpaceRecord,
+} from './ontology.js';
 import type { ParsedNlIntent } from './plan-ir.js';
 
 /** Relay's wire cap (`domain.max_gql_spaces = 32`). */
@@ -80,15 +85,79 @@ const REMOTE_BULK_DATASET_NAME_RE =
   /(?:^|\()wikidata\b|\bopenstreetmap\b|\bwri\s+(?:global\s+)?power\s+plants?\b|\bmusicbrainz\b|\btvmaze\b|\bopen\s+library\b|\bproject\s+gutenberg\b|\bstandard\s+ebooks\b|\bopenalex\b|\bsec\s+edgar\b|\bresearch\s+organization\s+registry\b|\bnces\b|\bstatsbomb\b|\bcricsheet\b|\bfda\s+approved\s+drugs\b|\bhuman\s+(?:phenotype|disease)\s+ontology\b|\bclinical\s+trials\b|\bgeonames\b|\bnasa\s+exoplanets\b|\bnoaa\s+ibtracs\b|\busgs\s+earthquakes\b|\bourairports\b|\bopenflights\b|\bfec\s+candidates\b|\bmit\s+election\s+lab\b|\bcollege\s+scorecard\b|\bopenstates\b|\bcongress\s+legislators\b|\bnfl\s+nflverse\b|\bmlb\s+lahman\b/i;
 
 const ROUTER_STOPWORDS = new Set<string>([
-  'a', 'an', 'the', 'in', 'on', 'at', 'of', 'for', 'to', 'by', 'from', 'with', 'about', 'into',
-  'and', 'or', 'not', 'no', 'without', 'near', 'around', 'best', 'top', 'good', 'great', 'new',
-  'old', 'popular', 'famous', 'most', 'all', 'some', 'any', 'who', 'what', 'where', 'when', 'which',
-  'how', 'is', 'are', 'was', 'were', 'be', 'been', 'that', 'this', 'these', 'those', 'vs', 'versus',
-  'like', 'similar', 'directed', 'written', 'created', 'designed', 'founded', 'built', 'made',
-  'structured', 'knowledge', 'space', 'covering', 'within', 'curated', 'geo', 'related', 'general',
+  'a',
+  'an',
+  'the',
+  'in',
+  'on',
+  'at',
+  'of',
+  'for',
+  'to',
+  'by',
+  'from',
+  'with',
+  'about',
+  'into',
+  'and',
+  'or',
+  'not',
+  'no',
+  'without',
+  'near',
+  'around',
+  'best',
+  'top',
+  'good',
+  'great',
+  'new',
+  'old',
+  'popular',
+  'famous',
+  'most',
+  'all',
+  'some',
+  'any',
+  'who',
+  'what',
+  'where',
+  'when',
+  'which',
+  'how',
+  'is',
+  'are',
+  'was',
+  'were',
+  'be',
+  'been',
+  'that',
+  'this',
+  'these',
+  'those',
+  'vs',
+  'versus',
+  'like',
+  'similar',
+  'directed',
+  'written',
+  'created',
+  'designed',
+  'founded',
+  'built',
+  'made',
+  'structured',
+  'knowledge',
+  'space',
+  'covering',
+  'within',
+  'curated',
+  'geo',
+  'related',
+  'general',
 ]);
 
-const ACADEMIC_QUERY_RE = /\b(paper|papers|journal|openalex|pubmed|citation|citations|doi|preprint|arxiv|study|studies)\b/i;
+const ACADEMIC_QUERY_RE =
+  /\b(paper|papers|journal|openalex|pubmed|citation|citations|doi|preprint|arxiv|study|studies)\b/i;
 
 export interface ScoredSpaceRoute {
   readonly spaceId: string;
@@ -285,13 +354,10 @@ export function selectRelevantSpaces(opts: {
     if (intent.locationPhrase) {
       const normLoc = normalizeLocationSync(intent.locationPhrase).canonicalName;
       const parentRegions =
-        SUBCITY_PARENT_REGION[normLoc.toLowerCase()] ?? SUBCITY_PARENT_REGION[intent.locationPhrase.toLowerCase()] ?? [];
-      for (const v of [
-        intent.locationPhrase,
-        normLoc,
-        ...expandLocationAdminVariants(normLoc),
-        ...parentRegions,
-      ]) {
+        SUBCITY_PARENT_REGION[normLoc.toLowerCase()] ??
+        SUBCITY_PARENT_REGION[intent.locationPhrase.toLowerCase()] ??
+        [];
+      for (const v of [intent.locationPhrase, normLoc, ...expandLocationAdminVariants(normLoc), ...parentRegions]) {
         const clean = foldDiacritics(v.toLowerCase()).trim();
         if (clean.length >= 2) {
           locVariants.add(clean);
@@ -318,7 +384,10 @@ export function selectRelevantSpaces(opts: {
       if (targetTypeNameForms.has(sp.nameLower)) {
         addScore(scores, sp.rec.id, 4.8, `typeSpaceName:${sp.rec.name}`);
       }
-      if (wantsVenueHub && (sp.nameLower === 'destinations' || sp.nameLower === 'travel' || sp.nameLower === 'places')) {
+      if (
+        wantsVenueHub &&
+        (sp.nameLower === 'destinations' || sp.nameLower === 'travel' || sp.nameLower === 'places')
+      ) {
         addScore(scores, sp.rec.id, sp.nameLower === 'destinations' ? 4.4 : 3.2, `venueHub:${sp.rec.name}`);
       }
 

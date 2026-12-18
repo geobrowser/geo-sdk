@@ -577,8 +577,7 @@ export function selectCoherentComparePair<
     const pop = e.popularity ?? 0;
     const popBonus = pop > 0 ? Math.min(140, Math.log10(pop + 1) * 22) : 0;
     const names = e.typeNames ?? [];
-    const isStubOnly =
-      names.length > 0 && names.every(tn => COMPARE_STUB_TYPE_RE.test(tn.trim()));
+    const isStubOnly = names.length > 0 && names.every(tn => COMPARE_STUB_TYPE_RE.test(tn.trim()));
     const stubPenalty = isStubOnly ? -180 : 0;
     return descBonus + popBonus + stubPenalty;
   };
@@ -611,13 +610,7 @@ export function selectCoherentComparePair<
       const exact0 = normalizePhrase(p0.e.name) === a0 ? 280 : 0;
       const exact1 = normalizePhrase(p1.e.name) === a1 ? 280 : 0;
       const pairScore =
-        p0.e.score +
-        p1.e.score +
-        p0.r +
-        p1.r +
-        exact0 +
-        exact1 +
-        (sharesType ? (bothStub ? 30 : 210) : 0);
+        p0.e.score + p1.e.score + p0.r + p1.r + exact0 + exact1 + (sharesType ? (bothStub ? 30 : 210) : 0);
       if (pairScore > bestPairScore) {
         bestPairScore = pairScore;
         bestPair = [p0.i, p1.i];

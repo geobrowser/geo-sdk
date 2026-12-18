@@ -5,7 +5,10 @@
 import { GEO, isValidHexId, normalizeHexId } from './identity.js';
 import type {
   GeoEditEntitySpec,
+  GeoEditExtensionValue,
+  GeoEditOptionsSpec,
   GeoEditQualifierSpec,
+  GeoEditStatementClaimSpec,
   GeoEditStatementSpec,
   GeoEditV1,
   GeoEditValueInput,
@@ -51,6 +54,7 @@ interface MutableEntitySpec {
   types: string[];
   name?: string;
   description?: string;
+  deleteEntity?: true;
   statements: GeoEditStatementSpec[];
 }
 
@@ -82,11 +86,13 @@ export class GeoEntityBuilder {
     value: GeoEditValueInput,
     valueType: GeoEditValueType,
     qualifiers?: readonly GeoEditQualifierSpec[],
+    position?: string,
   ): this {
     this.#spec.statements.push({
       property: normalizePropertyRef(property),
       value,
       valueType,
+      ...(position !== undefined ? { position } : {}),
       ...(qualifiers?.length ? { qualifiers: [...qualifiers] } : {}),
     });
     return this;
@@ -98,32 +104,56 @@ export class GeoEntityBuilder {
     value: GeoEditValueInput,
     valueType: GeoEditValueType,
     qualifiers?: readonly GeoEditQualifierSpec[],
+    position?: string,
   ): this {
     this.#spec.statements.push({
       property: normalizePropertyRef(property),
       op: 'put',
       value,
       valueType,
+      ...(position !== undefined ? { position } : {}),
       ...(qualifiers?.length ? { qualifiers: [...qualifiers] } : {}),
     });
     return this;
   }
 
-  setReference(property: string, target: string, qualifiers?: readonly GeoEditQualifierSpec[]): this {
+  /** Sets a registered extension envelope (e.g. `geo.ext.dense_vector.v1`). */
+  setExtension(property: string, value: GeoEditExtensionValue, qualifiers?: readonly GeoEditQualifierSpec[]): this {
+    return this.setValue(property, value, 'extension', qualifiers);
+  }
+
+  /** Appends a registered extension envelope (`op: 'put'`). */
+  putExtension(property: string, value: GeoEditExtensionValue, qualifiers?: readonly GeoEditQualifierSpec[]): this {
+    return this.putValue(property, value, 'extension', qualifiers);
+  }
+
+  setReference(
+    property: string,
+    target: string,
+    qualifiers?: readonly GeoEditQualifierSpec[],
+    position?: string,
+  ): this {
     this.#spec.statements.push({
       property: normalizePropertyRef(property),
       target: normalizeTargetRef(target),
+      ...(position !== undefined ? { position } : {}),
       ...(qualifiers?.length ? { qualifiers: [...qualifiers] } : {}),
     });
     return this;
   }
 
   /** Appends a reference statement (`op: 'put'`) without replacing existing references on `property`. */
-  putReference(property: string, target: string, qualifiers?: readonly GeoEditQualifierSpec[]): this {
+  putReference(
+    property: string,
+    target: string,
+    qualifiers?: readonly GeoEditQualifierSpec[],
+    position?: string,
+  ): this {
     this.#spec.statements.push({
       property: normalizePropertyRef(property),
       op: 'put',
       target: normalizeTargetRef(target),
+      ...(position !== undefined ? { position } : {}),
       ...(qualifiers?.length ? { qualifiers: [...qualifiers] } : {}),
     });
     return this;
@@ -142,9 +172,37 @@ export class GeoEntityBuilder {
   deactivateStatement(property: string, statementId: string): this {
     this.#spec.statements.push({
       property: normalizePropertyRef(property),
-      remove: true,
+      op: 'deactivate',
       statementId: normalizeHexId(statementId, 'statementId'),
     });
+    return this;
+  }
+
+  /** Re-activates one previously deactivated statement by its 32-hex `statementId`. */
+  activateStatement(property: string, statementId: string): this {
+    this.#spec.statements.push({
+      property: normalizePropertyRef(property),
+      op: 'activate',
+      statementId: normalizeHexId(statementId, 'statementId'),
+    });
+    return this;
+  }
+
+  /** Repositions one ordered statement to a new fractional `position` string. */
+  repositionStatement(property: string, statementId: string, position: string): this {
+    if (!position.trim()) throw new Error('repositionStatement requires a non-empty position');
+    this.#spec.statements.push({
+      property: normalizePropertyRef(property),
+      op: 'reposition',
+      statementId: normalizeHexId(statementId, 'statementId'),
+      position,
+    });
+    return this;
+  }
+
+  /** Marks this entity for full deactivation in the target Space. */
+  deleteEntity(): this {
+    this.#spec.deleteEntity = true;
     return this;
   }
 
@@ -162,6 +220,8 @@ export class GeoEntityBuilder {
 
 export class GeoEditBuilder {
   readonly #entities = new Map<string, MutableEntitySpec>();
+  readonly #statementClaims: GeoEditStatementClaimSpec[] = [];
+  #options?: GeoEditOptionsSpec;
   #expectedHead?: number;
 
   /** Adds or updates an entity by canonical 32-hex EntityId or local `$handle`. */
@@ -173,6 +233,39 @@ export class GeoEditBuilder {
       this.#entities.set(key, spec);
     }
     if (configure) configure(new GeoEntityBuilder(spec));
+    return this;
+  }
+
+  /** Adds a statement-on-statement claim (`StatementRef` subject) for qualifiers or commentary. */
+  statementClaim(
+    statementId: string,
+    property: string,
+    valueOrTarget:
+      | { readonly value: GeoEditValueInput; readonly valueType: GeoEditValueType }
+      | { readonly target: string },
+  ): this {
+    const sid = normalizeHexId(statementId, 'statementId');
+    const prop = normalizePropertyRef(property);
+    if ('target' in valueOrTarget) {
+      this.#statementClaims.push({
+        statementId: sid,
+        property: prop,
+        target: normalizeTargetRef(valueOrTarget.target),
+      });
+    } else {
+      this.#statementClaims.push({
+        statementId: sid,
+        property: prop,
+        value: valueOrTarget.value,
+        valueType: valueOrTarget.valueType,
+      });
+    }
+    return this;
+  }
+
+  /** Sets edit commit/seal options (e.g. `{ seal: true, label: 'v1' }`). */
+  options(opts: GeoEditOptionsSpec): this {
+    this.#options = { ...this.#options, ...opts };
     return this;
   }
 
@@ -192,17 +285,21 @@ export class GeoEditBuilder {
         types?: readonly string[];
         name?: string;
         description?: string;
+        deleteEntity?: true;
         statements?: readonly GeoEditStatementSpec[];
       } = {};
       if (spec.types.length > 0) out.types = [...spec.types];
       if (spec.name !== undefined) out.name = spec.name;
       if (spec.description !== undefined) out.description = spec.description;
+      if (spec.deleteEntity) out.deleteEntity = true;
       if (spec.statements.length > 0) out.statements = [...spec.statements];
       entities[key] = out;
     }
     return {
       format: 'geo-edit/v1',
       entities,
+      ...(this.#statementClaims.length > 0 ? { statementClaims: [...this.#statementClaims] } : {}),
+      ...(this.#options ? { options: { ...this.#options } } : {}),
       ...(this.#expectedHead !== undefined ? { when: { expectedHead: this.#expectedHead } } : {}),
     };
   }

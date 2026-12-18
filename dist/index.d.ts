@@ -10,13 +10,19 @@ import type { GeoClientOptions } from './src/relay/types.js';
 export { createGeoClient as createOnchainGeoClient } from './src/client.js';
 export { createGeoClient as createRelayGeoClient } from './src/relay/client.js';
 export type UnifiedGeoClientOptions = GeoClientOptions & CreateGeoClientParams;
+export type ComposedGeoClientOptions = GeoClientOptions & {
+    /** Optional isolated on-chain GRC-20 v2 client config attached as `geo.onchain` (zero key collision). */
+    readonly onchain?: CreateGeoClientParams;
+    readonly network?: never;
+};
 export type UnifiedGeoClient = GeoClient & Omit<Client, 'entities'> & {
     /** Explicit handle to the on-chain client (including `onchain.entities.delete(...)`). */
     readonly onchain: Client;
 };
-export declare function createGeoClient(config?: GeoClientOptions & {
-    network?: never;
-}): GeoClient;
+export type ComposedGeoClient = GeoClient & {
+    readonly onchain?: Client;
+};
+export declare function createGeoClient(config?: ComposedGeoClientOptions): ComposedGeoClient;
 export declare function createGeoClient(params: UnifiedGeoClientOptions & {
     relayUrl: string;
 }): UnifiedGeoClient;

@@ -46,6 +46,7 @@ export interface GeoRateLimitInfo {
   readonly queryCost?: number;
   readonly queryTimeMs?: number;
   readonly agentCapRemaining?: number;
+  readonly reading?: string;
 }
 
 export type GeoPaymentHandler = (
@@ -358,6 +359,97 @@ export interface GeoSpaceAccess {
   readonly canAdmin?: boolean;
 }
 
+export type GeoComposition = 'union' | 'override' | 'intersect';
+
+export type GeoReadScope =
+  | {
+      readonly kind: 'spaces';
+      readonly spaceIds: readonly string[];
+      readonly versions?: Readonly<Record<string, number | string>>;
+      readonly composition?: GeoComposition;
+    }
+  | {
+      readonly kind: 'topic';
+      readonly topicId: string;
+      readonly perspectiveId?: string;
+      readonly downDepth?: number;
+      readonly candidates?: boolean;
+      readonly disagreement?: boolean;
+      readonly resolve?: Readonly<Record<string, string>>;
+      readonly excludeSpaceIds?: readonly string[];
+    }
+  | {
+      readonly kind: 'branch';
+      readonly branchId: string;
+      readonly includeDraft?: boolean;
+    }
+  | {
+      readonly kind: 'all';
+      readonly filter?: 'public' | 'both';
+    };
+
+export interface GeoPerspectiveSummary {
+  readonly id: string;
+  readonly name: string;
+  readonly isDefault?: boolean;
+}
+
+export interface GeoPerspectivesResponse {
+  readonly perspectives: readonly GeoPerspectiveSummary[];
+}
+
+export interface GeoTopicCandidate {
+  readonly spaceId: string;
+  readonly rank?: number | null;
+  readonly name?: string | null;
+}
+
+export interface GeoTopicSummary {
+  readonly id: string;
+  readonly name?: string | null;
+  readonly description?: string | null;
+}
+
+export interface GeoTopicsResponse {
+  readonly perspectiveId: string;
+  readonly topics: readonly GeoTopicSummary[];
+}
+
+export interface GeoTopicDetail {
+  readonly id: string;
+  readonly perspectiveId: string;
+  readonly primarySpaceId: string | null;
+  readonly candidates: readonly GeoTopicCandidate[];
+}
+
+export interface GeoTopicCandidatesResponse {
+  readonly topicId: string;
+  readonly perspectiveId: string;
+  readonly primarySpaceId: string | null;
+  readonly candidates: readonly GeoTopicCandidate[];
+}
+
+export interface GeoTopicEntitiesQueryInput {
+  readonly typeId: string;
+  readonly perspectiveId?: string;
+  readonly downDepth?: number;
+  readonly candidates?: boolean;
+  readonly disagreement?: boolean;
+  readonly limit?: number;
+  readonly cursor?: string;
+  readonly reading?: string;
+  readonly cellFormat?: GeoCellFormat;
+}
+
+export type GeoProposalReviewDecision = 'approve' | 'request_changes' | 'reject';
+
+export interface GeoProposalReviewInput {
+  readonly decision: GeoProposalReviewDecision;
+  readonly note?: string;
+}
+
+export type GeoProposal = GeoChangeRequest;
+
 export type GeoGqlParamScalar = boolean | number | string;
 
 export type GeoQueryLanguage = 'gql' | 'geoql';
@@ -387,6 +479,8 @@ export interface GeoReadBlobInput {
 }
 
 export interface GeoQueryOptions extends GeoRequestOptions {
+  /** Unified 4-kind read scope (`spaces` | `topic` | `branch` | `all`). */
+  readonly scope?: GeoReadScope;
   readonly spaceId?: string;
   readonly spaceIds?: readonly string[];
   readonly params?: Readonly<Record<string, GeoGqlParamScalar>>;
@@ -396,7 +490,7 @@ export interface GeoQueryOptions extends GeoRequestOptions {
   readonly reading?: string;
   /** Result cell encoding: `'plain'` (default) or lossless `'typed'` envelopes. */
   readonly cellFormat?: GeoCellFormat;
-  /** When true, sends `X-Geo-Error-Status: strict` so `query_refused` returns 4xx/5xx HTTP status. */
+  /** @deprecated Relay now returns 4xx/5xx by default on `query_refused`. */
   readonly strictErrors?: boolean;
   readonly explain?: boolean;
   /** Query language: `'gql'` (default, ISO GQL) or `'geoql'` (low-level GeoQL). */
@@ -497,10 +591,20 @@ export type GeoGeoqlQueryResponse = GeoGeoqlQuerySuccess | GeoGqlQueryRefusal;
 export interface GeoRowsQueryInput {
   readonly typeId: string;
   readonly properties?: readonly string[];
+  readonly propertyIds?: readonly string[];
   readonly limit?: number;
   readonly cursor?: string;
+  /** Hex-encoded GeoDB `DbRef` reading token for snapshot-consistent pagination. */
+  readonly reading?: string;
+  /** Result cell encoding: `'plain'` (default) or lossless `'typed'` envelopes. */
+  readonly cellFormat?: GeoCellFormat;
   /** Force POST transport (automatically used when `cursor` is set or `properties.length > 8`). */
   readonly preferPost?: boolean;
+}
+
+export interface GeoEntityReadOptions extends GeoRequestOptions {
+  readonly reading?: string;
+  readonly cellFormat?: GeoCellFormat;
 }
 
 export interface GeoRow {
@@ -512,6 +616,7 @@ export interface GeoRow {
 export interface GeoRowsPage {
   readonly spaceId: string;
   readonly typeId: string;
+  readonly reading?: string | null;
   readonly rows: readonly GeoRow[];
   readonly hasMore: boolean;
   readonly nextCursor: string | null;
@@ -539,6 +644,7 @@ export interface GeoEntityBacklink {
 
 export interface GeoEntityCard {
   readonly spaceId: string;
+  readonly reading?: string | null;
   readonly id: string;
   readonly name: string | null;
   readonly description: string | null;
@@ -570,6 +676,7 @@ export type GeoSearchRerankMode = 'auto' | 'off' | 'always';
 
 export interface GeoSearchInput {
   readonly query?: string;
+  readonly scope?: GeoReadScope;
   readonly spaceId?: string;
   readonly spaceIds?: readonly string[];
   readonly typeId?: string;
@@ -587,9 +694,12 @@ export interface GeoSearchInput {
   readonly embedding?: readonly number[];
   readonly metric?: GeoSearchMetric;
   readonly fusion?: GeoSearchFusion;
+  /** Explicit non-default opt-in to expand unscoped search across all cluster shards. */
+  readonly allShards?: boolean;
 }
 
 export interface GeoSubscribeOptions extends GeoRequestOptions {
+  readonly scope?: GeoReadScope;
   readonly spaceId?: string;
   readonly spaceIds?: readonly string[];
   /** Query language: `'gql'` (default, ISO GQL) or `'geoql'` (low-level GeoQL). */
@@ -665,19 +775,19 @@ export interface GeoSearchResponse {
   readonly hint?: string;
 }
 
+/** The 11 timeless core `ValueTag`s of GeoDB (embeddings live in `extension` envelopes). */
 export type GeoEditValueType =
-  | 'text'
-  | 'number'
+  | 'boolean'
   | 'integer'
   | 'decimal'
-  | 'boolean'
-  | 'date'
-  | 'instant'
-  | 'point'
+  | 'text'
   | 'bytes'
-  | 'content'
+  | 'instant'
+  | 'date'
+  | 'point'
   | 'reference'
-  | 'url';
+  | 'content'
+  | 'extension';
 
 export interface GeoEditPointValue {
   readonly lon: number;
@@ -690,7 +800,20 @@ export interface GeoEditInstantObjectValue {
   readonly nanoseconds?: number;
 }
 
-export type GeoEditValueInput = string | number | boolean | GeoEditPointValue | GeoEditInstantObjectValue;
+export interface GeoEditExtensionValue {
+  /** Registered extension type tag (e.g. `'geo.ext.dense_vector.v1'`). */
+  readonly extType: string;
+  /** Even-length hex bytes (`"0x..."` or bare hex). */
+  readonly bytes: string;
+}
+
+export type GeoEditValueInput =
+  | string
+  | number
+  | boolean
+  | GeoEditPointValue
+  | GeoEditInstantObjectValue
+  | GeoEditExtensionValue;
 
 export interface GeoEditQualifierSpec {
   readonly property: string;
@@ -701,20 +824,34 @@ export interface GeoEditQualifierSpec {
 export type GeoEditStatementSpec =
   | {
       readonly property: string;
-      readonly op?: 'set' | 'put';
+      readonly op?: 'set' | 'put' | 'add';
       readonly value: GeoEditValueInput;
       readonly valueType: GeoEditValueType;
+      readonly position?: string;
       readonly qualifiers?: readonly GeoEditQualifierSpec[];
     }
   | {
       readonly property: string;
-      readonly op?: 'set' | 'put';
+      readonly op?: 'set' | 'put' | 'add';
       readonly target: string;
+      readonly position?: string;
       readonly qualifiers?: readonly GeoEditQualifierSpec[];
     }
   | {
       readonly property: string;
-      readonly remove: true;
+      readonly op?: 'unset';
+      readonly remove?: true;
+    }
+  | {
+      readonly property: string;
+      readonly op: 'deactivate' | 'activate';
+      readonly statementId: string;
+    }
+  | {
+      readonly property: string;
+      readonly op: 'reposition';
+      readonly statementId: string;
+      readonly position: string;
     }
   | {
       readonly property: string;
@@ -722,16 +859,35 @@ export type GeoEditStatementSpec =
       readonly statementId: string;
     };
 
+export interface GeoEditStatementClaimSpec {
+  readonly statementId: string;
+  readonly property: string;
+  readonly value?: GeoEditValueInput;
+  readonly valueType?: GeoEditValueType;
+  readonly target?: string;
+}
+
 export interface GeoEditEntitySpec {
   readonly types?: readonly string[];
   readonly name?: string;
   readonly description?: string;
+  readonly deleteEntity?: true;
   readonly statements?: readonly GeoEditStatementSpec[];
+}
+
+export interface GeoEditOptionsSpec {
+  readonly seal?: boolean;
+  readonly label?: string;
+  readonly title?: string;
+  readonly description?: string;
+  readonly mode?: 'publish' | 'propose';
 }
 
 export interface GeoEditV1 {
   readonly format: 'geo-edit/v1';
   readonly entities: Readonly<Record<string, GeoEditEntitySpec>>;
+  readonly statementClaims?: readonly GeoEditStatementClaimSpec[];
+  readonly options?: GeoEditOptionsSpec;
   readonly when?: { readonly expectedHead: number };
 }
 

@@ -2,11 +2,11 @@
  * `@geoprotocol/geo-sdk/search` — Self-contained Relay + `chi` SOTA Smart Search Orchestrator.
  *
  * Zero Tables dependency, zero LLMs in the query hot path:
- *   1. Warms Relay's cached `GET /v1/knowledge/ontology` DAG (0ms after first call).
+ *   1. Warms Relay's cached `GET /v1/ontology` DAG (0ms after first call).
  *   2. Launches parallel 1-RTT waves at `t = 0ms`:
- *        - Unscoped global curated lexical (`chi` via Relay `POST /v1/knowledge/search`, ~45ms NYC)
+ *        - Unscoped global curated lexical (`chi` via Relay `POST /v1/search`, ~45ms NYC)
  *        - Scoped semantic Voyage-4 RaBitQ vector across top Ontology-routed Spaces (~150ms NYC)
- *        - Parameterized single-edge ISO GQL (`POST /v1/knowledge/query`) on structured location/creator slots
+ *        - Parameterized single-edge ISO GQL (`POST /v1/query`) on structured location/creator slots
  *   3. Fuses waves via DBSF, `spaceIds.length` cross-graph authority (`computeCalibratedStaticPrior`),
  *      multi-space domain affinity (`matchesAnySpace`), structural headline/claim damping
  *      (`isSentenceLikeHeadline`), optional selective `voyage-rerank-2.5-lite`, and Ontology-DAG MMR.
@@ -84,7 +84,7 @@ export interface SmartSearchOptions {
   readonly voyageApiKey?: string;
   /** Optional pre-built ontology index (otherwise derived lazily from `LiveOntologyGraph`). */
   readonly ontology?: DynamicOntologyIndex;
-  /** Optional pre-warmed `LiveOntologyGraph` (otherwise warmed from Relay `GET /v1/knowledge/ontology`). */
+  /** Optional pre-warmed `LiveOntologyGraph` (otherwise warmed from Relay `GET /v1/ontology`). */
   readonly liveGraph?: LiveOntologyGraph | null;
 }
 
@@ -121,7 +121,7 @@ export interface SmartSearchResult {
 let cachedDerivedOntology: { graph: LiveOntologyGraph; index: DynamicOntologyIndex } | null = null;
 
 /**
- * Compiles a live `LiveOntologyGraph` (from Relay `GET /v1/knowledge/ontology`) into a
+ * Compiles a live `LiveOntologyGraph` (from Relay `GET /v1/ontology`) into a
  * zero-hardcoding `DynamicOntologyIndex` for intent parsing, type routing, and GQL compilation.
  */
 export function buildOntologyIndexFromLiveGraph(graph: LiveOntologyGraph): DynamicOntologyIndex {
@@ -280,7 +280,8 @@ function evaluateCandidateLocation(
     const ok = matchesLocationNeedles(`${inClause} ${cand.description ?? ''}`, needles);
     return { matched: ok, strong: ok, inLocationSpace };
   }
-  const strongCtx = inLocationSpace || matchesLocationNeedles(`${cand.facets ?? ''} ${cand.description ?? ''}`, needles);
+  const strongCtx =
+    inLocationSpace || matchesLocationNeedles(`${cand.facets ?? ''} ${cand.description ?? ''}`, needles);
   if (strongCtx) return { matched: true, strong: true, inLocationSpace };
   const nameOnly = matchesLocationNeedles(cand.name, needles);
   return { matched: nameOnly, strong: false, inLocationSpace: false };
@@ -534,9 +535,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     for (const sid of liveGraph?.typeSpaceIdsById.get(t.id) ?? []) routedTypeSpaces.push(sid);
   }
   const targetAffinitySpaces = new Set<string>(
-    isScoped
-      ? explicitSpaces
-      : [...new Set([...spaceRoute.spaceIds, ...routedTypeSpaces])].slice(0, 24),
+    isScoped ? explicitSpaces : [...new Set([...spaceRoute.spaceIds, ...routedTypeSpaces])].slice(0, 24),
   );
 
   const cancel = new SearchCancellationTree({ callerSignal: opts.signal });
@@ -625,9 +624,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
   // Spaces whenever the Space Router is confident so `nyc` never falls back to scanning all 923
   // Spaces (`spaceId: null`) on typed/geographic queries. Explicit caller scopes always win.
   const routedInitialSpaces =
-    !isScoped && spaceRoute.confident && spaceRoute.spaceIds.length > 0
-      ? spaceRoute.spaceIds.slice(0, 16)
-      : [];
+    !isScoped && spaceRoute.confident && spaceRoute.spaceIds.length > 0 ? spaceRoute.spaceIds.slice(0, 16) : [];
   const initialScopeArg = isScoped
     ? { spaceIds: explicitSpaces }
     : routedInitialSpaces.length > 0
@@ -835,7 +832,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
           ? 'book'
           : ir.factoid.relation === 'founder'
             ? 'company'
-            : ir.factoid.subjectTypeHint?.toLowerCase() ?? '';
+            : (ir.factoid.subjectTypeHint?.toLowerCase() ?? '');
     const subjTypeObj = subjPhrase ? ontology.typesByPhrase.get(subjPhrase)?.[0] : undefined;
     const subjTypeIds = subjTypeObj ? expandPushdownTypeIds(liveGraph, [subjTypeObj], 12) : [];
     const subjSpaces = subjTypeObj?.primarySpaceIds?.slice(0, 4) ?? [];
@@ -1153,8 +1150,16 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
       .sort(
         (a, b) =>
           domainScore(b) - domainScore(a) ||
-          ((canonicalTitleKey(b.name).replace(/^the\s+/, '').trim() === bareAnchorKey ? 1 : 0) -
-            (canonicalTitleKey(a.name).replace(/^the\s+/, '').trim() === bareAnchorKey ? 1 : 0)) ||
+          (canonicalTitleKey(b.name)
+            .replace(/^the\s+/, '')
+            .trim() === bareAnchorKey
+            ? 1
+            : 0) -
+            (canonicalTitleKey(a.name)
+              .replace(/^the\s+/, '')
+              .trim() === bareAnchorKey
+              ? 1
+              : 0) ||
           (b.popularity ?? 0) +
             (b.spaceIds?.length ?? 0) * 500_000 -
             ((a.popularity ?? 0) + (a.spaceIds?.length ?? 0) * 500_000),
@@ -1195,7 +1200,11 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
       if (ansTypeObj) {
         const relCanonicalSpaces =
           ir.factoid.relation === 'director'
-            ? ['d68071c3085342eda21d5eaccf788acf', 'dd18e3f62b4e4ba19bd038b7ef80bf0a', '3ce24d0671434d1a849b854502fe29dd'] // Film, Film & TV, People
+            ? [
+                'd68071c3085342eda21d5eaccf788acf',
+                'dd18e3f62b4e4ba19bd038b7ef80bf0a',
+                '3ce24d0671434d1a849b854502fe29dd',
+              ] // Film, Film & TV, People
             : ir.factoid.relation === 'author'
               ? ['0477636ace64280fc43a9f440a502291', '3ce24d0671434d1a849b854502fe29dd'] // Books, People
               : ir.factoid.relation === 'founder'
@@ -1206,11 +1215,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
                     ? ['3ce24d0671434d1a849b854502fe29dd']
                     : [];
         const factoidSpaces = [
-          ...new Set([
-            ...(anchorHit?.spaceIds ?? []),
-            ...relCanonicalSpaces,
-            ...spaceRoute.spaceIds.slice(0, 4),
-          ]),
+          ...new Set([...(anchorHit?.spaceIds ?? []), ...relCanonicalSpaces, ...spaceRoute.spaceIds.slice(0, 4)]),
         ].slice(0, 8);
         const fPlans = compileFactoidToGql({
           factoid: ir.factoid,
@@ -1232,7 +1237,9 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
           });
           const firstCell = fRows?.[0]?.cells[SYS.Name];
           const firstName =
-            firstCell && (firstCell.type === 'scalar' || firstCell.type === 'value') && typeof firstCell.value === 'string'
+            firstCell &&
+            (firstCell.type === 'scalar' || firstCell.type === 'value') &&
+            typeof firstCell.value === 'string'
               ? firstCell.value.trim()
               : firstCell && firstCell.type === 'entity' && typeof firstCell.name === 'string'
                 ? firstCell.name.trim()
@@ -1873,8 +1880,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     if (tierFull.length > 0) {
       // Prefer strong-location full matches (dedicated city Space / `In:` / description) ahead of
       // name-only matches (`"Paris Bistro"` in `Destinations`) when enough verified venues exist.
-      const strongLocFull =
-        hasLocConstraint && hasTypeConstraint ? tierFull.filter(c => c.matchesStrongLocation) : [];
+      const strongLocFull = hasLocConstraint && hasTypeConstraint ? tierFull.filter(c => c.matchesStrongLocation) : [];
       const baseFull =
         strongLocFull.length >= Math.min(3, limit)
           ? [...strongLocFull, ...tierFull.filter(c => !c.matchesStrongLocation)]
