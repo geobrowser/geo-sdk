@@ -1832,6 +1832,16 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     orderedPool = [...orderedPool, ...tailViolating];
   }
 
+  // Pin exact factoid direct answer at #1 (`"who painted The Mona Lisa"` -> `Leonardo da Vinci`,
+  // never displaced by keyword coincidence like `Lisa Fromartz` in `tierQualified`).
+  if (factoidAnswerKey.length >= 2 && orderedPool.length >= 2) {
+    const exactAnsIdx = orderedPool.findIndex(c => canonicalTitleKey(c.name) === factoidAnswerKey);
+    if (exactAnsIdx > 0) {
+      const exactAns = orderedPool[exactAnsIdx]!;
+      orderedPool = [exactAns, ...orderedPool.filter((_, idx) => idx !== exactAnsIdx)];
+    }
+  }
+
   // Coherent compare pair pinning (`"Inception vs Interstellar"` -> both anchors at #1 & #2)
   if (ir.intent === 'compare' && ir.anchorEntities.length === 2 && orderedPool.length >= 2) {
     const pair = selectCoherentComparePair(
