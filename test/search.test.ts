@@ -2026,13 +2026,15 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
     expect(taHits[0]?.semanticSimilarity ?? 1).toBeLessThanOrEqual(0.55);
 
     for (let i = 0; i < 4; i++) {
-      await queryRelaySemanticSearch({
-        query: 'timeout test',
-        mode: 'hybrid',
-        relayToken: 'test-token',
-        authBreaker: breaker,
-        fetchImpl: (async () => new Response('Gateway Timeout', { status: 504 })) as typeof fetch,
-      });
+      for (const status of [500, 502, 504]) {
+        await queryRelaySemanticSearch({
+          query: 'transient 5xx test',
+          mode: 'hybrid',
+          relayToken: 'test-token',
+          authBreaker: breaker,
+          fetchImpl: (async () => new Response('Upstream Error', { status })) as typeof fetch,
+        });
+      }
       await queryRelaySemanticSearch({
         query: 'timeout err',
         mode: 'hybrid',

@@ -335,7 +335,9 @@ export async function queryRelaySemanticSearch(opts: {
         return [];
       }
       if (!res.ok) {
-        if (res.status !== 408 && res.status !== 504) {
+        // Never trip the 5-minute global `authBreaker` on transient 5xx / 408 / 429 load errors;
+        // `authBreaker` is reserved for definitive 401/402/403 auth/quota refusals above.
+        if (res.status < 500 && res.status !== 408 && res.status !== 429) {
           authBreaker.recordFailure({ callerSignal: opts.signal });
         }
         return [];
@@ -481,10 +483,8 @@ export async function queryRelaySemanticSearch(opts: {
         });
       }
       return out;
-    } catch (err) {
-      if (!opts.signal?.aborted && !timeoutSignal.aborted && !requestSignal.aborted && !isAbortError(err)) {
-        authBreaker.recordFailure({ callerSignal: opts.signal, error: err });
-      }
+    } catch {
+      // Transient transport / timeout failures must not open the 5-minute global `authBreaker`.
       return [];
     }
   };
