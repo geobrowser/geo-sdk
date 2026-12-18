@@ -69,28 +69,50 @@ describe('createEdit declarative geo-edit/v1 builder', () => {
           .type(TYPE_ID)
           .name('Mauna Loa Observatory')
           .description('Atmospheric baseline station.')
-          .setValue(PROP_ID, 3397, 'number', [{ property: 'sys.ValidFrom', value: '1957-01-01', valueType: 'date' }])
+          .setValue(PROP_ID, 3397, 'integer', [{ property: 'sys.ValidFrom', value: '1957-01-01', valueType: 'date' }])
           .putValue('geo.Cover', { lon: -155.5763, lat: 19.5362, alt: 3397 }, 'point')
           .setValue(PROP_ID, '2026-12-18T00:00:00Z', 'instant')
+          .setExtension(PROP_ID, { extType: 'geo.ext.dense_vector.v1', bytes: '0xdeadbeef' })
           .setReference(SYS.Type, ENTITY_ID),
       )
-      .entity(ENTITY_ID, e => e.unset(PROP_ID).deactivateStatement(PROP_ID, stmtId))
+      .entity(ENTITY_ID, e =>
+        e
+          .unset(PROP_ID)
+          .deactivateStatement(PROP_ID, stmtId)
+          .activateStatement(PROP_ID, stmtId)
+          .repositionStatement(PROP_ID, stmtId, 'a0')
+          .deleteEntity(),
+      )
+      .statementClaim(stmtId, 'sys.ValidFrom', { value: '2026-01-01', valueType: 'date' })
+      .options({ seal: true, label: 'baseline-v1' })
       .whenExpectedHead(12)
       .build();
 
     expect(edit.format).toBe('geo-edit/v1');
     expect(edit.when).toEqual({ expectedHead: 12 });
+    expect(edit.options).toEqual({ seal: true, label: 'baseline-v1' });
+    expect(edit.statementClaims).toEqual([
+      { statementId: stmtId, property: 'sys.ValidFrom', value: '2026-01-01', valueType: 'date' },
+    ]);
     expect(edit.entities.$station?.name).toBe('Mauna Loa Observatory');
-    expect(edit.entities.$station?.statements?.length).toBe(4);
+    expect(edit.entities.$station?.statements?.length).toBe(5);
     expect(edit.entities.$station?.statements?.[1]).toEqual({
       property: GEO.Cover,
       op: 'put',
       value: { lon: -155.5763, lat: 19.5362, alt: 3397 },
       valueType: 'point',
     });
+    expect(edit.entities.$station?.statements?.[3]).toEqual({
+      property: PROP_ID,
+      value: { extType: 'geo.ext.dense_vector.v1', bytes: '0xdeadbeef' },
+      valueType: 'extension',
+    });
+    expect(edit.entities[ENTITY_ID]?.deleteEntity).toBe(true);
     expect(edit.entities[ENTITY_ID]?.statements).toEqual([
       { property: PROP_ID, remove: true },
-      { property: PROP_ID, remove: true, statementId: stmtId },
+      { property: PROP_ID, op: 'deactivate', statementId: stmtId },
+      { property: PROP_ID, op: 'activate', statementId: stmtId },
+      { property: PROP_ID, op: 'reposition', statementId: stmtId, position: 'a0' },
     ]);
     expect(() =>
       createEdit().entity(ENTITY_ID, e => {
@@ -781,5 +803,110 @@ describe('unified @geoprotocol/geo-sdk root (on-chain + off-chain)', () => {
 
     const bytes = await client.blob(SPACE_ID, { digest, byteLength: 4096, codec: 2 });
     expect([...bytes]).toEqual([10, 20, 30, 40]);
+  });
+
+  test('v1 freeze: 4-kind GeoReadScope, perspectives, topics, proposals, branches.query, and Geo-* headers', async () => {
+    const TOPIC_ID = '88888888888848888888888888888888';
+    const PROPOSAL_ID = '99999999999949998999999999999999';
+    const seen: Array<{ method: string; url: string; body?: unknown }> = [];
+    let observedCredits: number | undefined;
+    let observedReading: string | undefined;
+
+    const client = createGeoClient({
+      relayUrl: 'https://relay.test',
+      onRateLimit: info => {
+        observedCredits = info.creditsRemaining;
+        observedReading = info.reading;
+      },
+      fetch: mockFetch((url, init) => {
+        const parsedBody = typeof init?.body === 'string' && init.body ? JSON.parse(init.body) : undefined;
+        seen.push({ method: init?.method ?? 'GET', url, body: parsedBody });
+        if (url.endsWith('/v1/perspectives')) {
+          return Response.json({
+            perspectives: [{ id: SPACE_ID, name: 'Geo Public', isDefault: true }],
+          });
+        }
+        if (url.includes(`/v1/topics/${TOPIC_ID}/candidates`)) {
+          return Response.json({
+            topicId: TOPIC_ID,
+            perspectiveId: SPACE_ID,
+            primarySpaceId: SPACE_ID,
+            candidates: [{ spaceId: SPACE_ID, rank: 0 }],
+          });
+        }
+        if (url.includes('/v1/query')) {
+          return Response.json(
+            {
+              ok: true,
+              spaceIds: [SPACE_ID],
+              reading: 'cafebabe01',
+              columns: ['n'],
+              rows: [{ n: ENTITY_ID }],
+              rowCount: 1,
+              hasMore: false,
+              nextCursor: null,
+            },
+            {
+              headers: {
+                'Geo-Credits-Remaining': '9995',
+                'Geo-Reading': 'cafebabe01',
+                'Geo-Query-Cost': '5',
+              },
+            },
+          );
+        }
+        if (url.includes(`/v1/proposals/${PROPOSAL_ID}/reviews`)) {
+          return Response.json({ id: PROPOSAL_ID, title: 'Fix', status: 'approved' });
+        }
+        if (url.includes(`/v1/spaces/${SPACE_ID}/entities`)) {
+          const isPage2 = Boolean(parsedBody?.cursor);
+          return Response.json({
+            spaceId: SPACE_ID,
+            typeId: TYPE_ID,
+            reading: 'feedface02',
+            rows: [{ id: isPage2 ? PROP_ID : ENTITY_ID, name: isPage2 ? 'Two' : 'One' }],
+            hasMore: !isPage2,
+            nextCursor: isPage2 ? null : 'ent_cur_2',
+          });
+        }
+        return Response.json({});
+      }),
+    });
+
+    const persp = await client.perspectives.list();
+    expect(persp.perspectives[0]?.isDefault).toBe(true);
+
+    const cands = await client.topics.candidates(TOPIC_ID);
+    expect(cands.primarySpaceId).toBe(SPACE_ID);
+
+    const topicQ = await client.query('MATCH (n) RETURN n LIMIT 1', {
+      scope: { kind: 'topic', topicId: TOPIC_ID, downDepth: 16, candidates: true },
+    });
+    expect(isGeoQueryRefusal(topicQ)).toBe(false);
+    expect(observedCredits).toBe(9995);
+    expect(observedReading).toBe('cafebabe01');
+    expect(seen.find(r => r.url.endsWith('/v1/query'))?.body).toMatchObject({
+      scope: { kind: 'topic', topicId: TOPIC_ID, downDepth: 16, candidates: true },
+    });
+
+    await client.branches.query(BRANCH_ID, 'MATCH (n) RETURN n LIMIT 1', { includeDraft: false });
+    const branchReq = seen.filter(r => r.url.endsWith('/v1/query'))[1];
+    expect(branchReq?.body).toMatchObject({
+      scope: { kind: 'branch', branchId: BRANCH_ID, includeDraft: false },
+    });
+
+    const reviewed = await client.proposals.review(PROPOSAL_ID, { decision: 'approve', note: 'LGTM' });
+    expect(reviewed.status).toBe('approved');
+    expect(seen.find(r => r.url.includes('/reviews'))?.body).toEqual({ decision: 'approve', note: 'LGTM' });
+
+    const iterated: string[] = [];
+    for await (const row of client.spaces.iterateEntities(SPACE_ID, { typeId: TYPE_ID, cellFormat: 'typed' })) {
+      iterated.push(row.id);
+    }
+    expect(iterated).toEqual([ENTITY_ID, PROP_ID]);
+    const page2Body = seen.find(r => r.url.includes(`/v1/spaces/${SPACE_ID}/entities`) && r.method === 'POST')
+      ?.body as Record<string, unknown>;
+    expect(page2Body?.reading).toBe('feedface02');
+    expect(page2Body?.cursor).toBe('ent_cur_2');
   });
 });
