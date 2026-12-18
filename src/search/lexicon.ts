@@ -1071,6 +1071,16 @@ export const HEAD_NOUN_SYNONYMS: Readonly<Record<string, readonly string[]>> = {
     'enacted law',
     'enacted laws',
   ],
+  defiprotocol: [
+    'defi',
+    'defi protocol',
+    'defi protocols',
+    'decentralized exchange',
+    'decentralized exchanges',
+    'dex',
+    'dexs',
+    'dexes',
+  ],
   athlete: [
     'quarterback',
     'quarterbacks',

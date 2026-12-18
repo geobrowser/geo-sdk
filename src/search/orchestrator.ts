@@ -1581,11 +1581,14 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
         : null;
     const factoidPersonFallback =
       ir.factoid?.answerTypeHint === 'Person' && factoidAnswerKey.length < 2 && factoidAnchorNorm.length >= 2
-        ? isPersonCand && factoidDirectPhraseRe?.test(fullHay)
+        ? isPersonCand && titleKey !== factoidAnchorNorm && factoidDirectPhraseRe?.test(fullHay)
           ? 1.45
-          : isPersonCand && fullHay.includes(factoidAnchorNorm) && (!factoidRoleCueRe || factoidRoleCueRe.test(fullHay))
+          : isPersonCand &&
+              titleKey !== factoidAnchorNorm &&
+              fullHay.includes(factoidAnchorNorm) &&
+              (!factoidRoleCueRe || factoidRoleCueRe.test(fullHay))
             ? 0.55
-            : !isPersonCand && (titleKey === factoidAnchorNorm || titleKey.startsWith(`${factoidAnchorNorm} `))
+            : titleKey === factoidAnchorNorm || titleKey.startsWith(`${factoidAnchorNorm} `)
               ? -0.45
               : 0
         : 0;

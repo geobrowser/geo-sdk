@@ -68,6 +68,7 @@ const CURATED_TYPE_FALLBACK_SPACES: Readonly<Record<string, readonly string[]>> 
   '8ccf21c6bf444f739ee7186bffa45a2e': ['656f94632d0a419e92be9752d962e49f', 'a178b82556fc4ffc952625294633d3b8'], // Statute -> US Law, Law
   '2852715e43da4a71b3ad0a1819e521ec': ['05a733274a59413aaf918832fb65fad8'], // Government agency -> Government
   '2fda4600ec7749779f5d236cdb8ce101': ['f4545b17e0ee413a9ca9cf1fb01bfc1d', '84a679ce188f061ac9a92380bac2bab5'], // Language -> Languages, Places
+  '1f49a37bfce04fe8928ee1f5878ebf55': ['c9f267dcb0d270718c2a3c45a64afd32'], // DeFi protocol -> Crypto
   '65543a6fb68248f08b2bbd78c56f61e4': ['47b6f7770fe045f5b4802c75ceb97597'], // Bridge -> Infrastructure
   '2ca914c77da74ebc81bd836d3a37091a': ['47b6f7770fe045f5b4802c75ceb97597'], // Dam -> Infrastructure
   '686741e487894607b8bec4901e27a287': ['2b7d5e6e6e86467d9e8350e31a561f48', 'c5729fc78c2de3a0ae948ca1df489e8d'], // Bank institution -> Banking & Payments, Finance
