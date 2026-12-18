@@ -294,7 +294,7 @@ const META_LIST_TITLE_RE =
 const WIKIMEDIA_STUB_DESC_RE = /^wikimedia\s+(?:list|disambiguation|category|template)/i;
 const SYSTEM_SPACE_DESC_RE = /^system entity for space\b/i;
 const WIKIDATA_WORK_DESC_TITLE_RE =
-  /^(?:19|20)\d{2}\s+(?:[a-z0-9'/-]+\s+){0,5}(?:film|movie|album|song|book|novel|series|game|episode|documentary)\s+(?:by|directed\s+by|written\s+by)\b/i;
+  /^(?:19|20)\d{2}\s+(?:[a-z0-9'/-]+\s+){0,5}(?:film|movie|album|song|book|novel|series|game|episode|documentary)(?:\s+(?:by|directed\s+by|written\s+by)\b|$)/i;
 const WIKIDATA_PLACE_DESC_TITLE_RE =
   /^(?:[a-z'-]+\s+){0,3}(?:building|museum|gallery|restaurant|hotel|park|church|cathedral|palace|monument|attraction|landmark|venue|school|university|hospital|company|organization|film|movie|book|album|song)\s+(?:in|of|at|from)\s+/i;
 const WIKIDATA_ORG_DESC_TITLE_RE =

@@ -454,10 +454,37 @@ export function parseNaturalLanguageIntent(rawQuery: string, ontology: DynamicOn
     Boolean(yearRange) ||
     wantsAuthoritySort;
 
+  const FUZZY_ENGLISH_COLLISIONS = new Set([
+    'statue',
+    'statues',
+    'plant',
+    'plants',
+    'planet',
+    'planets',
+    'horse',
+    'horses',
+    'house',
+    'houses',
+    'world',
+    'worlds',
+    'heart',
+    'hearts',
+    'count',
+    'beach',
+    'bench',
+    'light',
+    'night',
+    'right',
+    'fight',
+    'sight',
+    'metal',
+    'medal',
+    'model',
+  ]);
   const lookupOntologyTypePhrase = (key: string, n: number): readonly IndexedOntologyType[] | undefined => {
     const exact = ontology.typesByPhrase.get(key);
     if (exact && exact.length > 0) return exact;
-    if (n === 1 && key.length >= 5) {
+    if (n === 1 && key.length >= 5 && !FUZZY_ENGLISH_COLLISIONS.has(key)) {
       for (const [phrase, types] of ontology.typesByPhrase) {
         if (phrase.includes(' ') || phrase.length < 5) continue;
         if (isEditDistanceAtMostOne(key, phrase)) return types;
@@ -492,18 +519,22 @@ export function parseNaturalLanguageIntent(rawQuery: string, ontology: DynamicOn
         const hits = lookupOntologyTypePhrase(rawKey, n) ?? lookupOntologyTypePhrase(key, n);
         if (!hits || hits.length === 0) continue;
 
-        const rawSliceWord = headSegment.split(/\s+/)[i] ?? '';
+        const rawHeadTokens = headSegment.split(/\s+/);
+        const rawSliceWord = rawHeadTokens[i] ?? '';
+        const isTitleCaseProperName =
+          rawHeadTokens.length >= 2 &&
+          rawHeadTokens.length <= 5 &&
+          rawHeadTokens.every(w => /^(?:of|the|and|de|la|du|in|at|on|for|&)$/i.test(w) || /^[A-Z]/.test(w));
         const isSingularProperNoun =
           n === 1 &&
-          rawWords.length === 2 &&
+          isTitleCaseProperName &&
           !wantsAuthoritySort &&
           !locationPhrase &&
           !creatorPhrase &&
           !yearRange &&
           !similaritySeed &&
           /^[A-Z]/.test(rawSliceWord) &&
-          !/s$/i.test(rawSliceWord) &&
-          /^[A-Z]/.test(headSegment.split(/\s+/)[0] ?? '');
+          !/s$/i.test(rawSliceWord);
         const isSingleGenericPlaceWord =
           n === 1 &&
           (key === 'city' || key === 'country' || key === 'place' || key === 'person') &&

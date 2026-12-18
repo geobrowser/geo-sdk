@@ -2480,6 +2480,7 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
         { id: '3602d900000040008000000000000088', name: 'Court' },
         { id: '69844c6ba91546fc86f195ccb1b35732', name: 'Legal instrument' },
         { id: '65543a6fb68248f08b2bbd78c56f61e4', name: 'Bridge' },
+        { id: '8ccf21c6bf444f739ee7186bffa45a2e', name: 'Statute' },
         { id: '36d5a7ab07a44fa59021ea257187bc31', name: 'Software' },
         { id: '00000000000040008000000000000077', name: 'Building' },
         { id: '00000000000040008000000000000066', name: 'Cafe' },
@@ -2528,6 +2529,10 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
     const seoulCafe = parseNaturalLanguageIntent(normalizeCrossLingualQuery('서울 카페'), ont3);
     expect(seoulCafe.matchedTypes[0]?.name).toBe('Cafe');
     expect(seoulCafe.locationPhrase).toBe('Seoul');
+    expect(parseNaturalLanguageIntent('Statue of Liberty', ont3).matchedTypes).toEqual([]);
+    expect(parseNaturalLanguageIntent('statue of liberty', ont3).matchedTypes).toEqual([]);
+    expect(parseNaturalLanguageIntent('Golden Gate Bridge', ont3).matchedTypes).toEqual([]);
+    expect(parseNaturalLanguageIntent('Empire State Building', ont3).matchedTypes).toEqual([]);
 
     // Strong location verification (city Space / description) outranks empty-description name-only hits ("Paris Bistro")
     const parisRes = await smartSearch({
