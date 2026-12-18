@@ -916,7 +916,7 @@ export interface RelayGqlTransportConfig {
   readonly fetchImpl?: typeof fetch;
 }
 
-const defaultGqlBreaker = new CircuitBreaker({ cooldownMs: 5 * 60_000, failureThreshold: 4 });
+const defaultGqlBreaker = new CircuitBreaker({ cooldownMs: 15_000, failureThreshold: 6 });
 
 export function resetGqlCircuitBreaker(): void {
   defaultGqlBreaker.reset();
@@ -993,7 +993,12 @@ export async function executeRelaySearchGql(opts: {
       return null;
     }
     if (!res.ok) {
-      breaker.recordFailure({ callerSignal: opts.signal });
+      // Never trip the global GQL circuit breaker on per-query 4xx (`400`/`404`/`422`) or
+      // transient backpressure (`429`/`503`/`504`) — otherwise a brief pipeline flush or a single
+      // slow query would disable GQL creator/geo joins across all queries.
+      if (res.status >= 500 && res.status !== 503 && res.status !== 504) {
+        breaker.recordFailure({ callerSignal: opts.signal });
+      }
       return null;
     }
 
@@ -1008,7 +1013,8 @@ export async function executeRelaySearchGql(opts: {
     breaker.recordSuccess();
     return decodeRelayGqlRows(data.rows, opts.compiled.projectedProps, spaces[0] ?? '');
   } catch (err) {
-    if (!opts.signal?.aborted && !isAbortError(err)) {
+    const isTimeout = err instanceof Error && err.name === 'TimeoutError';
+    if (!opts.signal?.aborted && !isAbortError(err) && !isTimeout) {
       breaker.recordFailure({ callerSignal: opts.signal, error: err });
     }
     return null;

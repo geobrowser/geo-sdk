@@ -17,6 +17,7 @@ import {
   computeDbsfNormalizedScores,
   convertUnitToSi,
   decodeRelayGqlRows,
+  executeRelaySearchGql,
   expandLocationAdminVariants,
   expandPlaceSpellingVariants,
   expandPushdownTypeIds,
@@ -2351,7 +2352,7 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
     ).toContain('b5a31f8182b042437ede0f84ee02f104');
   });
 
-  test('factoid appositive/GQL resolution, English head-noun precedence, compare richness & new domain synonyms', () => {
+  test('factoid appositive/GQL resolution, English head-noun precedence, compare richness & new domain synonyms', async () => {
     const g = buildLiveOntologyGraph({
       types: [
         { id: '4bd7d40c7c64426ca5c45c1ee8063c02', name: 'Clinical trial' },
@@ -2492,5 +2493,32 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
     expect(parseNaturalLanguageIntent('UNESCO world heritage sites in Italy', ont3).matchedTypes[0]?.name).toBe(
       'World heritage site',
     );
+
+    // GQL CircuitBreaker must never trip on per-query 422 or transient 503/504 backpressure
+    const gqlBrk = new CircuitBreaker({ cooldownMs: 15_000, failureThreshold: 2 });
+    const dummyPlan = {
+      kind: 'creator_join' as const,
+      query: 'MATCH (n) RETURN n LIMIT 1',
+      params: {},
+      projectedProps: [],
+      targetType: {
+        id: '11111111111141118111111111111112',
+        name: 'Film',
+        label: 'Film',
+        phrases: ['film'],
+        primarySpaceIds: [],
+      },
+      matchedEdge: true,
+    };
+    for (const status of [422, 503, 504, 503]) {
+      await executeRelaySearchGql({
+        compiled: dummyPlan,
+        spaceIds: ['d68071c3085342eda21d5eaccf788acf'],
+        relayToken: 'tok',
+        breaker: gqlBrk,
+        fetchImpl: (async () => new Response('{}', { status })) as unknown as typeof fetch,
+      });
+    }
+    expect(gqlBrk.isOpen()).toBe(false);
   });
 });
