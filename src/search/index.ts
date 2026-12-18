@@ -113,6 +113,8 @@ export async function queryRelaySemanticSearch(opts: {
   readonly typeId?: string;
   /** Optional multi-type filter (e.g. live Ontology subtype closure, up to 32 IDs). */
   readonly typeIds?: readonly string[];
+  /** Full query (with type noun restored) used if a typed search falls back to untyped retry. */
+  readonly untypedFallbackQuery?: string;
   readonly alignOntology?: boolean;
   readonly nameOnly?: boolean;
   /** Optional seed entity UUID for 0ms stored-vector similarity (`POST /v1/knowledge/search`). */
@@ -292,6 +294,7 @@ export async function queryRelaySemanticSearch(opts: {
       if (res.status === 503 && (body.typeId !== undefined || body.typeIds !== undefined)) {
         const untypedBody: Record<string, unknown> = {
           ...body,
+          ...(opts.untypedFallbackQuery ? { query: opts.untypedFallbackQuery } : {}),
           limit: Math.min(32, perChunkLimit + 8),
         };
         delete untypedBody.typeId;
@@ -351,6 +354,7 @@ export async function queryRelaySemanticSearch(opts: {
       ) {
         const untypedBody: Record<string, unknown> = {
           ...body,
+          ...(opts.untypedFallbackQuery ? { query: opts.untypedFallbackQuery } : {}),
           limit: Math.min(32, perChunkLimit + 8),
         };
         delete untypedBody.typeId;
@@ -383,7 +387,10 @@ export async function queryRelaySemanticSearch(opts: {
         const h = rawResults[rankInChunk]!;
         const id = h.id && isValidHexId(h.id) ? normalizeHexId(h.id) : '';
         const space = h.spaceId && isValidHexId(h.spaceId) ? normalizeHexId(h.spaceId) : '';
-        const name = (h.name || '').trim();
+        const rawSnippet = (h.snippet || '').trim();
+        const snippetTitle =
+          rawSnippet.length > 0 && rawSnippet.length <= 80 && !/[\r\n]/.test(rawSnippet) ? rawSnippet : '';
+        const name = (h.name || '').trim() || snippetTitle;
         if (!id || !name) continue;
         const typeIds = h.typeIds ?? [];
         const typeNames = h.typeNames ?? [];

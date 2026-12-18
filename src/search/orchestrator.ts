@@ -518,12 +518,17 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
           .join(' ')
           .trim()
       : '';
-  const expandedQuery = queryHasCanonicalLoc
-    ? ir.excludeTerms.length > 0
-      ? ir.semanticQuery
-      : normalizedQuery
-    : [intent.qualifierPhrase, reconciledTypes[0]?.name ?? '', canonicalLocPhrase].filter(Boolean).join(' ').trim() ||
-      normalizedQuery;
+  const sortCleanedQuery = intent.sortIntent
+    ? intent.coreSearchQuery.trim() || reconciledTypes[0]?.name || normalizedQuery
+    : '';
+  const expandedQuery = sortCleanedQuery
+    ? sortCleanedQuery
+    : queryHasCanonicalLoc
+      ? ir.excludeTerms.length > 0
+        ? ir.semanticQuery
+        : normalizedQuery
+      : [intent.qualifierPhrase, reconciledTypes[0]?.name ?? '', canonicalLocPhrase].filter(Boolean).join(' ').trim() ||
+        normalizedQuery;
   // When `pushdownTypeIds` already enforces the Ontology type on the server (e.g. `typeIds: [Restaurant]`),
   // strip the redundant type noun from the typed BM25/hybrid query when a location/creator/qualifier
   // exists so generic titles like `"Restaurants"` or `"Tokyo Restaurant"` don't hijack BM25 over
@@ -537,9 +542,11 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     ? cleanTemporalQuery
     : typedConstraintQuery
       ? typedConstraintQuery
-      : queryHasCanonicalLoc
-        ? ir.semanticQuery.trim() || intent.coreSearchQuery.trim() || normalizedQuery
-        : expandedQuery;
+      : sortCleanedQuery
+        ? sortCleanedQuery
+        : queryHasCanonicalLoc
+          ? ir.semanticQuery.trim() || intent.coreSearchQuery.trim() || normalizedQuery
+          : expandedQuery;
   const hasConstrainedFilter = Boolean(
     intent.locationPhrase || intent.creatorPhrase || intent.yearRange || ir.excludeTerms.length > 0,
   );
@@ -611,6 +618,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
       queryRelaySemanticSearch({
         ...commonRelay,
         query: hybridQuery,
+        ...(typedConstraintQuery && expandedQuery !== hybridQuery ? { untypedFallbackQuery: expandedQuery } : {}),
         mode: 'hybrid',
         ...initialScopeArg,
         typeIds: pushdownTypeIds,
@@ -620,32 +628,28 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     );
     // Dedicated location-facet BM25 recall leg whenever a target location + type are present so
     // `In: <City>` / `In: <Borough>` entities surface reliably even without literal title overlap.
-    // Runs globally (~11ms server) when unscoped so entities in unexpected Spaces are never missed.
+    // Uses `initialScopeArg` (routed nyc Spaces) to avoid 923-Space claim contention.
     if (canonicalLocPhrase && !intent.isOriginLocation) {
       hybridPromises.push(
         queryRelaySemanticSearch({
           ...commonRelay,
           query: canonicalLocPhrase,
           mode: 'bm25',
-          ...explicitScopeArg,
+          ...initialScopeArg,
           typeIds: pushdownTypeIds,
           limit: 24,
         }),
       );
     }
-    // When both type and structured location/creator/year/similarity constraints exist, also launch
-    // a fast parallel `mode: 'vector'` leg ONLY when qualifier/similarity/open-year terms could
-    // cause BM25 adjective hijacking (`"boutique hotels in Paris"`, `"architecture built before 1800"`).
-    if (
-      Boolean(intent.similaritySeed) ||
-      isOpenEndedYearRange ||
-      (hasConstrainedFilter && intent.qualifierTokens.length > 0) ||
-      Boolean(intent.creatorPhrase)
-    ) {
+    // Launch a pure `mode: 'vector'` leg only when similarity seed or open-ended historical year
+    // queries need pure dense recall (normal typed+constrained queries already run BM25 + Voyage-4
+    // together inside the single `mode: 'hybrid'` RTT above).
+    if (Boolean(intent.similaritySeed) || isOpenEndedYearRange) {
       hybridPromises.push(
         queryRelaySemanticSearch({
           ...commonRelay,
           query: hybridQuery,
+          ...(typedConstraintQuery && expandedQuery !== hybridQuery ? { untypedFallbackQuery: expandedQuery } : {}),
           mode: 'vector',
           ...initialScopeArg,
           typeIds: pushdownTypeIds,
