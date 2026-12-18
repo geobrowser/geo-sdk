@@ -2044,5 +2044,62 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
       });
     }
     expect(breaker.isOpen()).toBe(false);
+
+    // 6. "new books" strips "new" from hybridQuery so BM25 doesn't boost "New" in book titles
+    const bookQueries: string[] = [];
+    await smartSearch({
+      query: 'new books',
+      liveGraph: graph,
+      relayToken: 'test-token',
+      fetchImpl: (async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { mode?: string; query?: string };
+        if (body.mode === 'hybrid' && body.query) bookQueries.push(body.query);
+        return new Response(JSON.stringify({ results: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }) as typeof fetch,
+    });
+    expect(bookQueries.length).toBeGreaterThanOrEqual(1);
+    expect(bookQueries.every(q => !/\bnew\b/i.test(q))).toBe(true);
+
+    // 7. untypedFallbackQuery restores full query on 0-row typed retry + snippet title fallback
+    const retryQueries: string[] = [];
+    let callIdx = 0;
+    const retryHits = await queryRelaySemanticSearch({
+      query: 'nba',
+      untypedFallbackQuery: 'NBA teams',
+      mode: 'hybrid',
+      typeIds: ['d18524d00db9401f9a6ce78d06709c50'],
+      relayToken: 'test-token',
+      authBreaker: breaker,
+      fetchImpl: (async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { query?: string };
+        retryQueries.push(body.query ?? '');
+        callIdx++;
+        if (callIdx === 1) {
+          return new Response(JSON.stringify({ results: [] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                id: 'f19212e9b41f43acbc6b4b50163a2878',
+                spaceId: musicSpace,
+                name: null,
+                snippet: 'Los Angeles Lakers',
+                score: 0.03,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }) as typeof fetch,
+    });
+    expect(retryQueries).toEqual(['nba', 'NBA teams']);
+    expect(retryHits[0]?.name).toBe('Los Angeles Lakers');
   });
 });
