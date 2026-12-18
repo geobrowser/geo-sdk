@@ -107,7 +107,7 @@ describe('createEdit declarative geo-edit/v1 builder', () => {
       value: { extType: 'geo.ext.dense_vector.v1', bytes: '0xdeadbeef' },
       valueType: 'extension',
     });
-    expect(edit.entities[ENTITY_ID]?.deleteEntity).toBe(true);
+    expect(edit.entities[ENTITY_ID]?.delete).toBe(true);
     expect(edit.entities[ENTITY_ID]?.statements).toEqual([
       { property: PROP_ID, remove: true },
       { property: PROP_ID, op: 'deactivate', statementId: stmtId },

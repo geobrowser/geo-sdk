@@ -871,6 +871,9 @@ export interface GeoEditEntitySpec {
   readonly types?: readonly string[];
   readonly name?: string;
   readonly description?: string;
+  /** Canonical `geo-edit/v1` flag to delete the entity (closes all active statements on it). */
+  readonly delete?: true;
+  /** @deprecated Use `delete` (`geo-edit/v1` canonical field). Relay accepts both. */
   readonly deleteEntity?: true;
   readonly statements?: readonly GeoEditStatementSpec[];
 }

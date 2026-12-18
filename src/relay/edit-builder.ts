@@ -54,7 +54,7 @@ interface MutableEntitySpec {
   types: string[];
   name?: string;
   description?: string;
-  deleteEntity?: true;
+  delete?: true;
   statements: GeoEditStatementSpec[];
 }
 
@@ -202,7 +202,7 @@ export class GeoEntityBuilder {
 
   /** Marks this entity for full deactivation in the target Space. */
   deleteEntity(): this {
-    this.#spec.deleteEntity = true;
+    this.#spec.delete = true;
     return this;
   }
 
@@ -285,13 +285,13 @@ export class GeoEditBuilder {
         types?: readonly string[];
         name?: string;
         description?: string;
-        deleteEntity?: true;
+        delete?: true;
         statements?: readonly GeoEditStatementSpec[];
       } = {};
       if (spec.types.length > 0) out.types = [...spec.types];
       if (spec.name !== undefined) out.name = spec.name;
       if (spec.description !== undefined) out.description = spec.description;
-      if (spec.deleteEntity) out.deleteEntity = true;
+      if (spec.delete) out.delete = true;
       if (spec.statements.length > 0) out.statements = [...spec.statements];
       entities[key] = out;
     }
