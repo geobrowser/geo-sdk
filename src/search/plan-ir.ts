@@ -730,8 +730,7 @@ export function parseNaturalLanguageIntent(rawQuery: string, ontology: DynamicOn
       qualifierTokens.length = 0;
       qualifierTokens.push(...keepQuals);
       const isRecencyYearEligible =
-        matchedTypes.length > 0 &&
-        matchedTypes.some(t => RECENCY_YEAR_ELIGIBLE_TYPES.has(t.name.toLowerCase()));
+        matchedTypes.length > 0 && matchedTypes.some(t => RECENCY_YEAR_ELIGIBLE_TYPES.has(t.name.toLowerCase()));
       if (sortIntent === 'newest' && !yearRange && isRecencyYearEligible) {
         const nowYear = new Date().getUTCFullYear();
         yearRange = { min: nowYear - 3, max: nowYear + 1 };

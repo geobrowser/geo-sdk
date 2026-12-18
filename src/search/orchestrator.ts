@@ -553,9 +553,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
   // Spaces whenever the Space Router is confident so `nyc` never falls back to scanning all 923
   // Spaces (`spaceId: null`) on typed/geographic queries. Explicit caller scopes always win.
   const routedInitialSpaces =
-    !isScoped && spaceRoute.confident && spaceRoute.spaceIds.length > 0
-      ? spaceRoute.spaceIds.slice(0, 16)
-      : [];
+    !isScoped && spaceRoute.confident && spaceRoute.spaceIds.length > 0 ? spaceRoute.spaceIds.slice(0, 16) : [];
   const initialScopeArg = isScoped
     ? { spaceIds: explicitSpaces }
     : routedInitialSpaces.length > 0
