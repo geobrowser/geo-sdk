@@ -2439,5 +2439,27 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
       g,
     );
     expect(pair).toEqual([2, 3]);
+
+    // Japanese CJK temple translation + Research facility / Bridge / Athlete synonyms
+    expect(normalizeCrossLingualQuery('京都の寺院')).toBe('Kyoto temples');
+    const g2 = buildLiveOntologyGraph({
+      types: [
+        { id: 'becff206104b4af0ab0480256ea7cb11', name: 'Research facility' },
+        { id: '65543a6fb68248f08b2bbd78c56f61e4', name: 'Bridge' },
+        { id: '15a50b23a3564df6bbff5c6f1ef473a4', name: 'Athlete' },
+      ],
+      subtypeEdges: [],
+      properties: [],
+      spaces: [
+        { id: 'b103705b831e4d56bc00352193134248', name: 'Science' },
+        { id: '47b6f7770fe045f5b4802c75ceb97597', name: 'Infrastructure' },
+      ],
+    });
+    const ont2 = buildOntologyIndexFromLiveGraph(g2);
+    expect(parseNaturalLanguageIntent('NFL quarterbacks', ont2).matchedTypes[0]?.name).toBe('Athlete');
+    expect(
+      parseNaturalLanguageIntent('national research laboratories in the United States', ont2).matchedTypes[0]?.name,
+    ).toBe('Research facility');
+    expect(parseNaturalLanguageIntent('suspension bridges in California', ont2).matchedTypes[0]?.name).toBe('Bridge');
   });
 });

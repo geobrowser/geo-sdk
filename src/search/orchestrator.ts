@@ -289,14 +289,20 @@ const META_LIST_TITLE_RE =
 const WIKIMEDIA_STUB_DESC_RE = /^wikimedia\s+(?:list|disambiguation|category|template)/i;
 const SYSTEM_SPACE_DESC_RE = /^system entity for space\b/i;
 const WIKIDATA_WORK_DESC_TITLE_RE =
-  /^(?:19|20)\d{2}\s+(?:[a-z0-9'-]+\s+){0,5}(?:film|movie|album|song|book|novel|series|game|episode|documentary)\s+(?:by|directed\s+by|written\s+by)\b/i;
+  /^(?:19|20)\d{2}\s+(?:[a-z0-9'/-]+\s+){0,5}(?:film|movie|album|song|book|novel|series|game|episode|documentary)\s+(?:by|directed\s+by|written\s+by)\b/i;
 const WIKIDATA_PLACE_DESC_TITLE_RE =
   /^(?:[a-z'-]+\s+){0,3}(?:building|museum|gallery|restaurant|hotel|park|church|cathedral|palace|monument|attraction|landmark|venue|school|university|hospital|company|organization|film|movie|book|album|song)\s+(?:in|of|at|from)\s+/i;
+const WIKIDATA_ORG_DESC_TITLE_RE =
+  /^(?:[A-Za-zÀ-ÿ'-]+\s+){1,4}(?:fashion\s+house|fashion\s+company|luxury\s+brand|clothing\s+company|record\s+label|film\s+studio|media\s+company)\.?$/i;
+const WIKIDATA_BIO_DESC_TITLE_RE =
+  /^(?:[A-Za-zÀ-ÿ'-]+\s+){1,5}(?:saxophonist|trumpeter|pianist|guitarist|drummer|musician|painter|writer|author|actor|director|singer|composer|artist|scientist|politician|athlete)\b.*\(\d{4}[–-]\d{0,4}\)$/i;
 
 function isDescriptionAsTitleStub(name: string, description?: string, popularity = 0): boolean {
   const trimmed = name.trim();
   if (!trimmed) return false;
   if (WIKIDATA_WORK_DESC_TITLE_RE.test(trimmed)) return true;
+  if (WIKIDATA_BIO_DESC_TITLE_RE.test(trimmed)) return true;
+  if (trimmed.endsWith('.') && WIKIDATA_ORG_DESC_TITLE_RE.test(trimmed)) return true;
   if (!description?.trim() && popularity === 0 && trimmed.endsWith('.') && WIKIDATA_PLACE_DESC_TITLE_RE.test(trimmed)) {
     return true;
   }
@@ -1775,7 +1781,13 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
       // Within full-constraint matches, prefer qualifier-aligned candidates ahead of generic
       // in-city hits when explicit qualifiers (`"Korean barbecue"`, `"tacos"`) were requested.
       const tierQualified =
-        qualifierExpanded.length > 0 ? tierFull.filter(c => c.matchesQualifier || c.rerankScore >= 0.45) : [];
+        qualifierExpanded.length > 0
+          ? tierFull.filter(
+              c =>
+                (c.matchesQualifier || c.rerankScore >= 0.45) &&
+                !isDescriptionAsTitleStub(c.name, c.description, c.popularity),
+            )
+          : [];
       const tierQualIds = new Set(tierQualified.map(c => c.id));
       const orderedFull =
         tierQualified.length > 0 ? [...tierQualified, ...tierFull.filter(c => !tierQualIds.has(c.id))] : tierFull;
@@ -1783,6 +1795,11 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     } else if (hasTypeConstraint && tierPartial.length >= Math.min(3, limit)) {
       orderedPool = [...tierPartial, ...tierOther];
     }
+  }
+  const nonStubPool = orderedPool.filter(c => !isDescriptionAsTitleStub(c.name, c.description, c.popularity));
+  if (nonStubPool.length >= Math.min(3, limit)) {
+    const stubPool = orderedPool.filter(c => isDescriptionAsTitleStub(c.name, c.description, c.popularity));
+    orderedPool = [...nonStubPool, ...stubPool];
   }
   if (similaritySeedKey.length >= 3) {
     const distinctWorks = orderedPool.filter(c => !c.isSeedSelf);

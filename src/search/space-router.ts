@@ -62,6 +62,9 @@ const CURATED_TYPE_FALLBACK_SPACES: Readonly<Record<string, readonly string[]>> 
   '4c81561d1f9541319cdddd20ab831ba2': ['b5a31f8182b042437ede0f84ee02f104'], // Podcast -> Podcasts
   '972d201ad78045689e01543f67b26bee': ['b5a31f8182b042437ede0f84ee02f104'], // Episode -> Podcasts
   '36d5a7ab07a44fa59021ea257187bc31': ['2448c0df9955470c9f519c894bb03ebb', '870e3b3068661e6280fad2ab456829bc'], // Software -> Software, Technology
+  becff206104b4af0ab0480256ea7cb11: ['b103705b831e4d56bc00352193134248'], // Research facility -> Science
+  '65543a6fb68248f08b2bbd78c56f61e4': ['47b6f7770fe045f5b4802c75ceb97597'], // Bridge -> Infrastructure
+  '2ca914c77da74ebc81bd836d3a37091a': ['47b6f7770fe045f5b4802c75ceb97597'], // Dam -> Infrastructure
 };
 
 const REMOTE_BULK_DATASET_NAME_RE =

@@ -1013,6 +1013,41 @@ export const HEAD_NOUN_SYNONYMS: Readonly<Record<string, readonly string[]>> = {
     'funding agency',
     'funding agencies',
   ],
+  researchfacility: [
+    'research laboratory',
+    'research laboratories',
+    'research lab',
+    'research labs',
+    'national laboratory',
+    'national laboratories',
+    'research institute',
+    'research institutes',
+    'laboratory',
+    'laboratories',
+  ],
+  athlete: [
+    'quarterback',
+    'quarterbacks',
+    'pitcher',
+    'pitchers',
+    'striker',
+    'strikers',
+    'goalkeeper',
+    'goalkeepers',
+    'midfielder',
+    'midfielders',
+    'running back',
+    'running backs',
+    'wide receiver',
+    'wide receivers',
+    'linebacker',
+    'linebackers',
+    'point guard',
+    'point guards',
+    'shortstop',
+    'shortstops',
+  ],
+  bridge: ['suspension bridge', 'suspension bridges', 'arch bridge', 'arch bridges'],
   videogame: ['game', 'games'],
   boardgame: ['board game', 'board games', 'tabletop game', 'tabletop games'],
   aimodel: [
@@ -1648,6 +1683,10 @@ export function normalizeCrossLingualQuery(raw: string): string {
       .replace(/レストラン/g, 'restaurants')
       .replace(/ホテル/g, 'hotels')
       .replace(/美術館|博物館/g, 'museums')
+      .replace(/寺院|お寺/g, 'temples')
+      .replace(/神社/g, 'shrines')
+      .replace(/公園/g, 'parks')
+      .replace(/居酒屋/g, 'izakaya')
       .replace(/\s+/g, ' ')
       .trim();
   }
