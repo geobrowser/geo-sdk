@@ -302,9 +302,12 @@ const WIKIDATA_ORG_DESC_TITLE_RE =
 const WIKIDATA_BIO_DESC_TITLE_RE =
   /^(?:(?:[A-Za-zÀ-ÿ'-]+\s+){1,5}(?:saxophonist|trumpeter|pianist|guitarist|drummer|musician|painter|writer|author|actor|director|singer|composer|artist|scientist|politician|athlete)\b.*\(\d{4}[–-]\d{0,4}\)|(?:co-?founder|founder|ceo|cto|inventor|creator|president|chairman)\s+(?:and\s+\w+\s+)?(?:of|at)\s+.+;\s+)/i;
 
+const SUPPLEMENTARY_SOURCE_STUB_RE = /\s[—–-]\s*supplementary\s+source\s+\d+$/i;
+
 function isDescriptionAsTitleStub(name: string, description?: string, popularity = 0): boolean {
   const trimmed = name.trim();
   if (!trimmed) return false;
+  if (SUPPLEMENTARY_SOURCE_STUB_RE.test(trimmed)) return true;
   if (WIKIDATA_WORK_DESC_TITLE_RE.test(trimmed)) return true;
   if (WIKIDATA_BIO_DESC_TITLE_RE.test(trimmed)) return true;
   if (trimmed.endsWith('.') && WIKIDATA_ORG_DESC_TITLE_RE.test(trimmed)) return true;
@@ -699,6 +702,27 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
         queryRelaySemanticSearch({
           ...commonRelay,
           query: canonicalLocPhrase,
+          mode: 'bm25',
+          ...initialScopeArg,
+          typeIds: pushdownTypeIds,
+          limit: 24,
+        }),
+      );
+    }
+    // Dedicated qualifier-only typed BM25 recall leg (`"biomedical research funders"` ->
+    // `query: "biomedical research", typeIds: [Funder]`; `"particle physics laboratories"` ->
+    // `query: "particle physics", typeIds: [Research facility]`) so entities that don't repeat their
+    // own type synonym in their title still surface in ~100ms alongside Voyage-4 hybrid search.
+    if (
+      !canonicalLocPhrase &&
+      !intent.creatorPhrase &&
+      intent.qualifierPhrase.length >= 2 &&
+      intent.qualifierPhrase.toLowerCase() !== hybridQuery.toLowerCase()
+    ) {
+      hybridPromises.push(
+        queryRelaySemanticSearch({
+          ...commonRelay,
+          query: intent.qualifierPhrase,
           mode: 'bm25',
           ...initialScopeArg,
           typeIds: pushdownTypeIds,

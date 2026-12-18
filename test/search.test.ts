@@ -2474,6 +2474,11 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
         { id: 'b5250b42506d4d168d8084d7e0d4a497', name: 'Destination' },
         { id: 'a47ac08772a546bc90fbe4711612b062', name: 'Restaurant' },
         { id: '7ed45f2b000040008000000000000001', name: 'Person' },
+        { id: 'becff206104b4af0ab0480256ea7cb11', name: 'Research facility' },
+        { id: '00000000000040008000000000000099', name: 'Particle' },
+        { id: '2adf710d660b463da28bc5affe4fdde1', name: 'Judge' },
+        { id: '3602d900000040008000000000000088', name: 'Court' },
+        { id: '69844c6ba91546fc86f195ccb1b35732', name: 'Legal instrument' },
       ],
       subtypeEdges: [],
       properties: [],
@@ -2499,6 +2504,16 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
       'World heritage site',
     );
     expect(parseNaturalLanguageIntent('islands in Greece', ont3).matchedTypes[0]?.name).toBe('Destination');
+    expect(parseNaturalLanguageIntent('particle physics laboratories', ont3).matchedTypes[0]?.name).toBe(
+      'Research facility',
+    );
+    expect(parseNaturalLanguageIntent('astronomical observatories in Chile', ont3).matchedTypes[0]?.name).toBe(
+      'Research facility',
+    );
+    expect(parseNaturalLanguageIntent('Supreme Court justices', ont3).matchedTypes[0]?.name).toBe('Judge');
+    expect(parseNaturalLanguageIntent('United States Code titles', ont3).matchedTypes[0]?.name).toBe(
+      'Legal instrument',
+    );
 
     // Strong location verification (city Space / description) outranks empty-description name-only hits ("Paris Bistro")
     const parisRes = await smartSearch({

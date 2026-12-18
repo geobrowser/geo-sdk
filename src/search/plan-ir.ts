@@ -550,14 +550,15 @@ export function parseNaturalLanguageIntent(rawQuery: string, ontology: DynamicOn
       const sorted = [...activeMatches].sort((a, b) => a.start - b.start);
       const last = sorted[sorted.length - 1]!;
       const prev = sorted[sorted.length - 2]!;
+      const gap = last.start - (prev.start + prev.len);
       if (
         prev.len === 1 &&
-        last.len === 1 &&
-        prev.start + 1 === last.start &&
-        !/\b(and|or)\b/i.test(headSegment)
+        gap >= 0 &&
+        gap <= 2 &&
+        !/\b(and|or|vs\.?|versus)\b/i.test(headSegment)
       ) {
         activeMatches = [last];
-        consumedIndices.delete(prev.start);
+        for (let k = prev.start; k < prev.start + prev.len; k++) consumedIndices.delete(k);
       }
     }
     for (const m of activeMatches) {
