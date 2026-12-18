@@ -2471,6 +2471,9 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
         { id: '686741e487894607b8bec4901e27a287', name: 'Bank institution' },
         { id: '8dd3d8360eaa4902a02cb5bafd19d24b', name: 'Biomarker' },
         { id: 'aadb97dc92084945a446a3c7f309b52a', name: 'World heritage site' },
+        { id: 'b5250b42506d4d168d8084d7e0d4a497', name: 'Destination' },
+        { id: 'a47ac08772a546bc90fbe4711612b062', name: 'Restaurant' },
+        { id: '7ed45f2b000040008000000000000001', name: 'Person' },
       ],
       subtypeEdges: [],
       properties: [],
@@ -2478,6 +2481,8 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
         { id: '2b7d5e6e6e86467d9e8350e31a561f48', name: 'Banking & Payments' },
         { id: '2b3c0fbd47b34620be1279933c12c748', name: 'Medicine' },
         { id: 'ec0a2ad1e805437f9e22ca5c2d9ea834', name: 'UNESCO World Heritage' },
+        { id: 'd9e88adc000040008000000000000001', name: 'Paris' },
+        { id: 'c2d13cbc000040008000000000000002', name: 'Destinations' },
       ],
     });
     const ont3 = buildOntologyIndexFromLiveGraph(g3);
@@ -2493,6 +2498,99 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
     expect(parseNaturalLanguageIntent('UNESCO world heritage sites in Italy', ont3).matchedTypes[0]?.name).toBe(
       'World heritage site',
     );
+    expect(parseNaturalLanguageIntent('islands in Greece', ont3).matchedTypes[0]?.name).toBe('Destination');
+
+    // Strong location verification (city Space / description) outranks empty-description name-only hits ("Paris Bistro")
+    const parisRes = await smartSearch({
+      query: 'Paris restaurants',
+      liveGraph: g3,
+      relayToken: 'tok',
+      fetchImpl: (async () =>
+        new Response(
+          JSON.stringify({
+            results: [
+              {
+                id: 'aaaaaaaaaaaa4aaa8aaaaaaaaaaaaaaa',
+                spaceId: 'c2d13cbc000040008000000000000002',
+                spaceName: 'Destinations',
+                name: 'Paris Bistro',
+                typeIds: ['a47ac08772a546bc90fbe4711612b062'],
+                typeNames: ['Restaurant'],
+                score: 0.99,
+              },
+              {
+                id: 'bbbbbbbbbbbb4bbb8bbbbbbbbbbbbbbb',
+                spaceId: 'd9e88adc000040008000000000000001',
+                spaceName: 'Paris',
+                name: 'Le Dauphin',
+                description: 'Restaurant Le Dauphin, 131 av. Parmentier Paris 75011.',
+                typeIds: ['a47ac08772a546bc90fbe4711612b062'],
+                typeNames: ['Restaurant'],
+                score: 0.72,
+              },
+              {
+                id: 'cccccccccccc4ccc8ccccccccccccccc',
+                spaceId: 'd9e88adc000040008000000000000001',
+                spaceName: 'Paris',
+                name: 'BRUTOS',
+                description: 'Neo-bistro in Paris 75011.',
+                typeIds: ['a47ac08772a546bc90fbe4711612b062'],
+                typeNames: ['Restaurant'],
+                score: 0.7,
+              },
+              {
+                id: 'dddddddddddd4ddd8ddddddddddddddd',
+                spaceId: 'd9e88adc000040008000000000000001',
+                spaceName: 'Paris',
+                name: 'Parcelles',
+                description: 'Marais bistro in Paris.',
+                typeIds: ['a47ac08772a546bc90fbe4711612b062'],
+                typeNames: ['Restaurant'],
+                score: 0.68,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )) as unknown as typeof fetch,
+    });
+    expect(parisRes.results[0]?.name).toBe('Le Dauphin');
+    expect(parisRes.results.slice(0, 3).map(r => r.spaceName)).toEqual(['Paris', 'Paris', 'Paris']);
+
+    // Direct relation-anchor proximity in factoidPersonFallback ("Founded Amazon" beats "founded Zappos... acquired by Amazon")
+    const founderRes = await smartSearch({
+      query: 'who founded Amazon',
+      liveGraph: g3,
+      relayToken: 'tok',
+      fetchImpl: (async () =>
+        new Response(
+          JSON.stringify({
+            results: [
+              {
+                id: 'eeeeeeeeeeee4eee8eeeeeeeeeeeeeee',
+                spaceId: 'd9e88adc000040008000000000000001',
+                spaceName: 'Retail',
+                name: 'Nick Swinmurn',
+                description: 'Founded Zappos, the online footwear retailer later acquired by Amazon.',
+                typeIds: ['7ed45f2b000040008000000000000001'],
+                typeNames: ['Person'],
+                score: 0.95,
+              },
+              {
+                id: 'ffffffffffff4fff8fffffffffffffff',
+                spaceId: 'd9e88adc000040008000000000000001',
+                spaceName: 'Technology',
+                name: 'Jeff Bezos',
+                description: 'Founded Amazon in 1994 as an online bookstore.',
+                typeIds: ['7ed45f2b000040008000000000000001'],
+                typeNames: ['Person'],
+                score: 0.9,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )) as unknown as typeof fetch,
+    });
+    expect(founderRes.results[0]?.name).toBe('Jeff Bezos');
 
     // GQL CircuitBreaker must never trip on per-query 422 or transient 503/504 backpressure
     const gqlBrk = new CircuitBreaker({ cooldownMs: 15_000, failureThreshold: 2 });

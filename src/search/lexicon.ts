@@ -890,6 +890,12 @@ export const HEAD_NOUN_SYNONYMS: Readonly<Record<string, readonly string[]>> = {
   destination: [
     'place',
     'places',
+    'island',
+    'islands',
+    'archipelago',
+    'archipelagos',
+    'isle',
+    'isles',
     'getaway',
     'getaways',
     'trip',

@@ -263,7 +263,7 @@ function matchesLocationNeedles(candidateText: string, needles: readonly string[
  * located elsewhere (e.g. `"Eat Tokyo"` with `In: Covent Garden, London` or `"Patio San Francisco"`
  * with `In: Salta, Argentina`) cannot falsely pass via its own title.
  */
-function matchesCandidateLocation(
+function evaluateCandidateLocation(
   cand: {
     readonly name: string;
     readonly facets?: string;
@@ -271,14 +271,19 @@ function matchesCandidateLocation(
     readonly spaceNames?: ReadonlySet<string> | readonly string[];
   },
   needles: readonly string[],
-): boolean {
-  if (needles.length === 0) return false;
+): { matched: boolean; strong: boolean; inLocationSpace: boolean } {
+  if (needles.length === 0) return { matched: false, strong: false, inLocationSpace: false };
+  const spaceContext = cand.spaceNames ? [...cand.spaceNames].join(' ') : '';
+  const inLocationSpace = matchesLocationNeedles(spaceContext, needles);
   const inClause = cand.facets ? /(?:^|\|\s*)In:\s*([^|]+)/i.exec(cand.facets)?.[1]?.trim() : undefined;
   if (inClause) {
-    return matchesLocationNeedles(`${inClause} ${cand.description ?? ''}`, needles);
+    const ok = matchesLocationNeedles(`${inClause} ${cand.description ?? ''}`, needles);
+    return { matched: ok, strong: ok, inLocationSpace };
   }
-  const spaceContext = cand.spaceNames ? [...cand.spaceNames].join(' ') : '';
-  return matchesLocationNeedles(`${cand.name} ${cand.facets ?? ''} ${cand.description ?? ''} ${spaceContext}`, needles);
+  const strongCtx = inLocationSpace || matchesLocationNeedles(`${cand.facets ?? ''} ${cand.description ?? ''}`, needles);
+  if (strongCtx) return { matched: true, strong: true, inLocationSpace };
+  const nameOnly = matchesLocationNeedles(cand.name, needles);
+  return { matched: nameOnly, strong: false, inLocationSpace: false };
 }
 
 const SPACE_QUERY_RE = /\b(?:space|spaces|workspace|workspaces|community|communities)\b/i;
@@ -395,6 +400,7 @@ interface CandidateAccumulator {
   rerankScore: number;
   matchesPreferredType: boolean;
   matchesLocation: boolean;
+  matchesStrongLocation: boolean;
   matchesCreator: boolean;
   matchesQualifier: boolean;
   hasSportConflict: boolean;
@@ -1015,7 +1021,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
         preferredTypeIds.size === 0 ||
         (h.types ?? []).some(t => [...preferredTypeIds].some(pref => isSubtypeOrSame(liveGraph, t.id, pref)));
       if (!typeOk) continue;
-      if (earlyLocNeedles.length > 0 && !matchesCandidateLocation(h, earlyLocNeedles)) continue;
+      if (earlyLocNeedles.length > 0 && !evaluateCandidateLocation(h, earlyLocNeedles).strong) continue;
       if (earlyCreatorNeedle) {
         const ctxKey = canonicalTitleKey([h.facets ?? '', h.description ?? ''].filter(Boolean).join(' '));
         const cOk =
@@ -1290,6 +1296,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
         rerankScore: rerankVal,
         matchesPreferredType: false,
         matchesLocation: false,
+        matchesStrongLocation: false,
         matchesCreator: false,
         matchesQualifier: false,
         hasSportConflict: false,
@@ -1522,13 +1529,36 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
           : ir.factoid?.relation === 'author'
             ? /\b(?:author|writer|novelist|wrote)\b/i
             : null;
+    const factoidDirectPhraseRe =
+      factoidAnchorNorm.length >= 2
+        ? ir.factoid?.relation === 'founder'
+          ? new RegExp(
+              `(?:\\b(?:co-?founded|founded|founder\\s+of|co-?founder\\s+of|established|started)\\s+(?:the\\s+)?${escapeRegExp(factoidAnchorNorm)}\\b|\\b${escapeRegExp(factoidAnchorNorm)}\\s+(?:co-?)?founder\\b)`,
+              'i',
+            )
+          : ir.factoid?.relation === 'director'
+            ? new RegExp(`\\b(?:directed|director\\s+of)\\s+(?:the\\s+)?${escapeRegExp(factoidAnchorNorm)}\\b`, 'i')
+            : ir.factoid?.relation === 'author'
+              ? new RegExp(
+                  `\\b(?:wrote|authored|author\\s+of|creator\\s+of)\\s+(?:the\\s+)?${escapeRegExp(factoidAnchorNorm)}\\b`,
+                  'i',
+                )
+              : ir.factoid?.relation === 'creator'
+                ? new RegExp(
+                    `\\b(?:created|painted|invented|designed|composed|creator\\s+of|inventor\\s+of)\\s+(?:the\\s+)?${escapeRegExp(factoidAnchorNorm)}\\b`,
+                    'i',
+                  )
+                : null
+        : null;
     const factoidPersonFallback =
       ir.factoid?.answerTypeHint === 'Person' && factoidAnswerKey.length < 2 && factoidAnchorNorm.length >= 2
-        ? isPersonCand && fullHay.includes(factoidAnchorNorm) && (!factoidRoleCueRe || factoidRoleCueRe.test(fullHay))
-          ? 0.9
-          : !isPersonCand && (titleKey === factoidAnchorNorm || titleKey.startsWith(`${factoidAnchorNorm} `))
-            ? -0.45
-            : 0
+        ? isPersonCand && factoidDirectPhraseRe?.test(fullHay)
+          ? 1.45
+          : isPersonCand && fullHay.includes(factoidAnchorNorm) && (!factoidRoleCueRe || factoidRoleCueRe.test(fullHay))
+            ? 0.55
+            : !isPersonCand && (titleKey === factoidAnchorNorm || titleKey.startsWith(`${factoidAnchorNorm} `))
+              ? -0.45
+              : 0
         : 0;
     const factoidAnswerBoost =
       (factoidAnswerKey.length >= 2
@@ -1587,13 +1617,21 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
             : -0.42;
     }
 
-    // Location verification against structured `In:` facet first (preventing `"Eat Tokyo"` in
-    // London from passing on Tokyo), falling back to full context when no `In:` facet exists.
+    // Location verification against structured `In:` facet & city Space / description first
+    // (preventing empty-description name-only false positives like `"Paris Bistro"` or `"Eat Tokyo"`
+    // in `Destinations` from outranking real venues inside the dedicated city Space).
     let locationBonus = 0;
     if (locationNeedles.length > 0) {
-      const locMatched = cand.sources.has('gql') || matchesCandidateLocation(cand, locationNeedles);
+      const locEval = evaluateCandidateLocation(cand, locationNeedles);
+      const locStrong = cand.sources.has('gql') || locEval.strong;
+      const locMatched = locStrong || locEval.matched;
       cand.matchesLocation = locMatched;
-      locationBonus = locMatched ? 0.48 : -0.68;
+      cand.matchesStrongLocation = locStrong;
+      locationBonus = locStrong
+        ? 0.48 + (locEval.inLocationSpace && preferredTypeIds.size > 0 ? 0.24 : 0)
+        : locMatched
+          ? 0.08
+          : -0.68;
     }
 
     // Untyped entity+location synergy (`"Bestia Los Angeles"` -> `"Bestia [Restaurant] | In: Los Angeles"`)
@@ -1799,11 +1837,19 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     const tierOther = cleanScored.filter(c => !tierFullIds.has(c.id) && !tierPartialIds.has(c.id));
 
     if (tierFull.length > 0) {
+      // Prefer strong-location full matches (dedicated city Space / `In:` / description) ahead of
+      // name-only matches (`"Paris Bistro"` in `Destinations`) when enough verified venues exist.
+      const strongLocFull =
+        hasLocConstraint && hasTypeConstraint ? tierFull.filter(c => c.matchesStrongLocation) : [];
+      const baseFull =
+        strongLocFull.length >= Math.min(3, limit)
+          ? [...strongLocFull, ...tierFull.filter(c => !c.matchesStrongLocation)]
+          : tierFull;
       // Within full-constraint matches, prefer qualifier-aligned candidates ahead of generic
       // in-city hits when explicit qualifiers (`"Korean barbecue"`, `"tacos"`) were requested.
       const tierQualified =
         qualifierExpanded.length > 0
-          ? tierFull.filter(
+          ? baseFull.filter(
               c =>
                 (c.matchesQualifier || c.rerankScore >= 0.45) &&
                 !isDescriptionAsTitleStub(c.name, c.description, c.popularity),
@@ -1811,7 +1857,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
           : [];
       const tierQualIds = new Set(tierQualified.map(c => c.id));
       const orderedFull =
-        tierQualified.length > 0 ? [...tierQualified, ...tierFull.filter(c => !tierQualIds.has(c.id))] : tierFull;
+        tierQualified.length > 0 ? [...tierQualified, ...baseFull.filter(c => !tierQualIds.has(c.id))] : baseFull;
       orderedPool = [...orderedFull, ...tierPartial, ...tierOther];
     } else if (hasTypeConstraint && tierPartial.length >= Math.min(3, limit)) {
       orderedPool = [...tierPartial, ...tierOther];
