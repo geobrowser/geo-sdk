@@ -414,7 +414,7 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
     });
   });
 
-  test('unified LiveOntologyGraph (1-RTT GET /v1/knowledge/ontology), ascending typeIds[], cross-lingual & coherent compare', async () => {
+  test('unified LiveOntologyGraph (1-RTT GET /v1/ontology), ascending typeIds[], cross-lingual & coherent compare', async () => {
     const orgId = 'ffffffff111141118111111111111111';
     const companyId = '22222222111141118111111111111111';
     const nonprofitId = 'aaaaaaaa111141118111111111111111';
@@ -443,7 +443,10 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
         force: true,
         relayOrigin: 'https://relay.example.test',
         fetchImpl: (async url => {
-          expect(String(url)).toBe('https://relay.example.test/v1/knowledge/ontology');
+          if (String(url).includes('/v1/spaces?')) {
+            return new Response(JSON.stringify({ spaces: [] }), { status: 200 });
+          }
+          expect(String(url)).toBe('https://relay.example.test/v1/ontology');
           ontologyGetCount++;
           return new Response(JSON.stringify(mockSchema), { status: 200 });
         }) as typeof fetch,
@@ -525,7 +528,7 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
       const geo = createGeoClient({
         relayUrl: 'https://relay.example.test',
         fetch: (async (url, init) => {
-          if (String(url).endsWith('/v1/knowledge/ontology')) {
+          if (String(url).endsWith('/v1/ontology')) {
             return new Response(JSON.stringify(mockSchema), { status: 200 });
           }
           const body = JSON.parse(String(init?.body ?? '{}')) as { typeIds?: string[] };
@@ -1740,7 +1743,7 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
           spaceIds?: string[];
           params?: Record<string, unknown>;
         };
-        if (String(url).includes('/v1/knowledge/query')) {
+        if (String(url).includes('/v1/query')) {
           gqlSpacesSeen = body.spaceIds ?? [];
           gqlParamsSeen = body.params ?? {};
           return new Response(

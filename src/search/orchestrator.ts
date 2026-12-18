@@ -2,11 +2,11 @@
  * `@geoprotocol/geo-sdk/search` — Self-contained Relay + `chi` SOTA Smart Search Orchestrator.
  *
  * Zero Tables dependency, zero LLMs in the query hot path:
- *   1. Warms Relay's cached `GET /v1/knowledge/ontology` DAG (0ms after first call).
+ *   1. Warms Relay's cached `GET /v1/ontology` DAG (0ms after first call).
  *   2. Launches parallel 1-RTT waves at `t = 0ms`:
- *        - Unscoped global curated lexical (`chi` via Relay `POST /v1/knowledge/search`, ~45ms NYC)
+ *        - Unscoped global curated lexical (`chi` via Relay `POST /v1/search`, ~45ms NYC)
  *        - Scoped semantic Voyage-4 RaBitQ vector across top Ontology-routed Spaces (~150ms NYC)
- *        - Parameterized single-edge ISO GQL (`POST /v1/knowledge/query`) on structured location/creator slots
+ *        - Parameterized single-edge ISO GQL (`POST /v1/query`) on structured location/creator slots
  *   3. Fuses waves via DBSF, `spaceIds.length` cross-graph authority (`computeCalibratedStaticPrior`),
  *      multi-space domain affinity (`matchesAnySpace`), structural headline/claim damping
  *      (`isSentenceLikeHeadline`), optional selective `voyage-rerank-2.5-lite`, and Ontology-DAG MMR.
@@ -79,7 +79,7 @@ export interface SmartSearchOptions {
   readonly voyageApiKey?: string;
   /** Optional pre-built ontology index (otherwise derived lazily from `LiveOntologyGraph`). */
   readonly ontology?: DynamicOntologyIndex;
-  /** Optional pre-warmed `LiveOntologyGraph` (otherwise warmed from Relay `GET /v1/knowledge/ontology`). */
+  /** Optional pre-warmed `LiveOntologyGraph` (otherwise warmed from Relay `GET /v1/ontology`). */
   readonly liveGraph?: LiveOntologyGraph | null;
 }
 
@@ -116,7 +116,7 @@ export interface SmartSearchResult {
 let cachedDerivedOntology: { graph: LiveOntologyGraph; index: DynamicOntologyIndex } | null = null;
 
 /**
- * Compiles a live `LiveOntologyGraph` (from Relay `GET /v1/knowledge/ontology`) into a
+ * Compiles a live `LiveOntologyGraph` (from Relay `GET /v1/ontology`) into a
  * zero-hardcoding `DynamicOntologyIndex` for intent parsing, type routing, and GQL compilation.
  */
 export function buildOntologyIndexFromLiveGraph(graph: LiveOntologyGraph): DynamicOntologyIndex {

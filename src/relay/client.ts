@@ -423,7 +423,7 @@ export interface GeoClient {
     blob(spaceId: string, input: GeoReadBlobInput, options?: GeoRequestOptions): Promise<Uint8Array>;
   };
 
-  /** Canonical Geo Ontology schema (`GET /v1/knowledge/ontology`, including 534+ Types & `subtypeOf` DAG). */
+  /** Canonical Geo Ontology schema (`GET /v1/ontology`, including 534+ Types & `subtypeOf` DAG). */
   ontology(options?: GeoRequestOptions): Promise<GeoOntologySchema>;
   /**
    * Executes a parameterized ISO GQL (default) or GeoQL (`lang: 'geoql'`) query over 1..32 spaces.
@@ -439,7 +439,7 @@ export interface GeoClient {
   /** Async generator paginating through all typed rows of a space via `nextCursor`. */
   iterateRows(spaceId: string, input: GeoRowsQueryInput, options?: GeoRequestOptions): AsyncIterable<GeoRow>;
   entity(spaceId: string, entityId: string, options?: GeoEntityReadOptions): Promise<GeoEntityCard>;
-  /** Streams raw bytes of a detached GeoDB value (`GET /v1/knowledge/spaces/{spaceId}/blobs/{digest}`). */
+  /** Streams raw bytes of a detached GeoDB value (`GET /v1/spaces/{spaceId}/blobs/{digest}`). */
   blob(spaceId: string, input: GeoReadBlobInput, options?: GeoRequestOptions): Promise<Uint8Array>;
   /** Batch hydrate entities in one space (`entities(spaceId, entityIds)`) or across 1..32 spaces (`entities({ spaceIds, entityIds })`). */
   entities(
@@ -452,7 +452,7 @@ export interface GeoClient {
     options?: GeoRequestOptions,
   ): Promise<GeoEntitiesCrossSpaceBatchResponse>;
   search(input: GeoSearchInput, options?: GeoRequestOptions): Promise<GeoSearchResponse>;
-  /** Real-time reactive SSE subscription (`POST /v1/knowledge/subscribe`) matching `query(str, opts)`. */
+  /** Real-time reactive SSE subscription (`POST /v1/subscribe`) matching `query(str, opts)`. */
   subscribe<T = unknown>(query: string, options: GeoSubscribeOptions): AsyncIterable<GeoSubscribeEvent<T>>;
 
   readonly branches: {
@@ -643,7 +643,7 @@ export interface GeoClient {
   };
 
   readonly files: {
-    /** Metered content-addressed BLAKE3 upload to Cloudflare R2 (`POST /v1/files/upload`). */
+    /** Metered content-addressed BLAKE3 upload to Cloudflare R2 (`POST /v1/files`). */
     upload(bytes: Uint8Array, input: GeoFileUploadInput, options?: GeoRequestOptions): Promise<GeoFileUploadResult>;
     /** Metered SigV4 presigned R2 PUT URL for large files up to 100 MiB (`POST /v1/files/presign`). */
     presign(input: GeoFilePresignInput, options?: GeoRequestOptions): Promise<GeoFilePresignResult>;
@@ -824,8 +824,22 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
     }
 
     if (!response.ok) {
-      if (parsed.error === 'query_refused' && typeof parsed.category === 'string' && typeof parsed.code === 'number') {
-        throw new GeoQueryRefusalError(parsed as unknown as GeoGqlQueryRefusal, response.status);
+      if (
+        parsed.error === 'query_refused' &&
+        typeof parsed.category === 'string' &&
+        (typeof parsed.code === 'number' || typeof parsed.codeNumber === 'number')
+      ) {
+        const refusal: GeoGqlQueryRefusal = {
+          ...(parsed as unknown as GeoGqlQueryRefusal),
+          code: typeof parsed.codeNumber === 'number' ? parsed.codeNumber : (parsed.code as number),
+          codeName:
+            typeof parsed.codeName === 'string'
+              ? parsed.codeName
+              : typeof parsed.code === 'string'
+                ? parsed.code
+                : undefined,
+        };
+        throw new GeoQueryRefusalError(refusal, response.status);
       }
       const code = typeof parsed.error === 'string' ? parsed.error : `http_${response.status}`;
       const field = typeof parsed.field === 'string' ? parsed.field : undefined;
@@ -923,15 +937,15 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
 
     spaces: {
       listPublic(input, options) {
-        return requestJson<GeoPublicSpacesResponse>('/v1/knowledge/spaces', {
-          query: { scope: 'public', limit: input?.limit },
+        return requestJson<GeoPublicSpacesResponse>('/v1/spaces', {
+          query: { kind: 'onchain', limit: input?.limit },
           options,
         });
       },
       find(query, input, options) {
-        return requestJson<GeoPublicSpacesResponse>('/v1/knowledge/spaces', {
+        return requestJson<GeoPublicSpacesResponse>('/v1/spaces', {
           query: {
-            scope: 'public',
+            kind: 'onchain',
             query,
             limit: input?.limit,
             includeSchema: input?.includeSchema ? '1' : undefined,
@@ -941,36 +955,36 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
         });
       },
       listWorkspaces(input, options) {
-        return requestJson<GeoWorkspacesResponse>('/v1/knowledge/spaces', {
-          query: { after: input?.after },
+        return requestJson<GeoWorkspacesResponse>('/v1/spaces', {
+          query: { kind: 'workspace', after: input?.after },
           options,
         });
       },
       access(spaceId, options) {
-        return requestJson<GeoSpaceAccess>(`/v1/knowledge/spaces/${normalizeHexId(spaceId, 'spaceId')}/access`, {
+        return requestJson<GeoSpaceAccess>(`/v1/spaces/${normalizeHexId(spaceId, 'spaceId')}/access`, {
           options,
         });
       },
       schema(spaceId, options) {
-        return requestJson<GeoSpaceSchema>(`/v1/knowledge/spaces/${normalizeHexId(spaceId, 'spaceId')}/schema`, {
+        return requestJson<GeoSpaceSchema>(`/v1/spaces/${normalizeHexId(spaceId, 'spaceId')}/schema`, {
           options,
         });
       },
       versions(spaceId, input, options) {
-        return requestJson(`/v1/knowledge/spaces/${normalizeHexId(spaceId, 'spaceId')}/versions`, {
+        return requestJson(`/v1/spaces/${normalizeHexId(spaceId, 'spaceId')}/versions`, {
           query: { limit: input?.limit, before: input?.before },
           options,
         });
       },
       versionDiff(spaceId, versionSeq, input, options) {
-        return requestJson(`/v1/knowledge/spaces/${normalizeHexId(spaceId, 'spaceId')}/versions/${versionSeq}/diff`, {
+        return requestJson(`/v1/spaces/${normalizeHexId(spaceId, 'spaceId')}/versions/${versionSeq}/diff`, {
           query: { entityId: input?.entityId ? normalizeHexId(input.entityId, 'entityId') : undefined },
           options,
         });
       },
       entityVersions(spaceId, entityId, input, options) {
         return requestJson(
-          `/v1/knowledge/spaces/${normalizeHexId(spaceId, 'spaceId')}/entities/${normalizeHexId(entityId, 'entityId')}/versions`,
+          `/v1/spaces/${normalizeHexId(spaceId, 'spaceId')}/entities/${normalizeHexId(entityId, 'entityId')}/versions`,
           { query: { limit: input?.limit, before: input?.before }, options },
         );
       },
@@ -1049,7 +1063,7 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
     },
 
     ontology(options) {
-      return requestJson<GeoOntologySchema>('/v1/knowledge/ontology', { options });
+      return requestJson<GeoOntologySchema>('/v1/ontology', { options });
     },
 
     query(query: string, options: GeoQueryOptions): Promise<any> {
@@ -1077,7 +1091,7 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
       };
       const scopePayload = normalizedScope ? { scope: normalizedScope } : { spaceIds };
       if (options.lang === 'geoql') {
-        return requestJson<GeoGeoqlQueryResponse>(normalizedScope ? '/v1/geoql' : '/v1/knowledge/geoql', {
+        return requestJson<GeoGeoqlQueryResponse>('/v1/geoql', {
           method: 'POST',
           query: options.explain ? { dryRun: true } : undefined,
           body: {
@@ -1093,7 +1107,7 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
           options: reqOpts,
         });
       }
-      return requestJson<GeoGqlQueryResponse>(normalizedScope ? '/v1/query' : '/v1/knowledge/query', {
+      return requestJson<GeoGqlQueryResponse>('/v1/query', {
         method: 'POST',
         query: options.explain ? { dryRun: true } : undefined,
         body: {
@@ -1130,7 +1144,7 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
       const props = rawProps?.map(p => normalizeHexId(p, 'propertyId'));
       const usePost = Boolean(input.preferPost || input.cursor || (props && props.length > 8));
       if (usePost) {
-        return requestJson<GeoRowsPage>(`/v1/knowledge/spaces/${sid}/rows`, {
+        return requestJson<GeoRowsPage>(`/v1/spaces/${sid}/entities`, {
           method: 'POST',
           body: {
             typeId: tid,
@@ -1143,7 +1157,7 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
           options,
         });
       }
-      return requestJson<GeoRowsPage>(`/v1/knowledge/spaces/${sid}/rows`, {
+      return requestJson<GeoRowsPage>(`/v1/spaces/${sid}/entities`, {
         method: 'GET',
         query: {
           type: tid,
@@ -1170,7 +1184,7 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
 
     entity(spaceId, entityId, options) {
       return requestJson<GeoEntityCard>(
-        `/v1/knowledge/spaces/${normalizeHexId(spaceId, 'spaceId')}/entities/${normalizeHexId(entityId, 'entityId')}`,
+        `/v1/spaces/${normalizeHexId(spaceId, 'spaceId')}/entities/${normalizeHexId(entityId, 'entityId')}`,
         {
           query: {
             reading: options?.reading,
@@ -1187,7 +1201,7 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
       if (!/^[0-9a-f]{64}$/.test(digest)) {
         throw new Error(`Invalid Geo blob digest: expected 64 hex digits, got "${input.digest}"`);
       }
-      const path = `/v1/knowledge/spaces/${sid}/blobs/${digest}`;
+      const path = `/v1/spaces/${sid}/blobs/${digest}`;
       const query = {
         byteLength: input.byteLength,
         codec: input.codec,
@@ -1255,7 +1269,7 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
       if (typeof spaceIdOrInput === 'string') {
         const entityIds = entityIdsOrOptions as readonly string[];
         return requestJson<GeoEntitiesBatchResponse>(
-          `/v1/knowledge/spaces/${normalizeHexId(spaceIdOrInput, 'spaceId')}/entities/batch`,
+          `/v1/spaces/${normalizeHexId(spaceIdOrInput, 'spaceId')}/entities/batch`,
           {
             method: 'POST',
             body: { entityIds: entityIds.map(id => normalizeHexId(id, 'entityId')) },
@@ -1263,7 +1277,7 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
           },
         );
       }
-      return requestJson<GeoEntitiesCrossSpaceBatchResponse>('/v1/knowledge/entities/batch', {
+      return requestJson<GeoEntitiesCrossSpaceBatchResponse>('/v1/entities/batch', {
         method: 'POST',
         body: {
           spaceIds: spaceIdOrInput.spaceIds.map(id => normalizeHexId(id, 'spaceId')),
@@ -1309,7 +1323,7 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
           input.allShards !== undefined,
       );
       if (usePost) {
-        return requestJson<GeoSearchResponse>(normalizedScope ? '/v1/search' : '/v1/knowledge/search', {
+        return requestJson<GeoSearchResponse>('/v1/search', {
           method: 'POST',
           body: {
             ...(input.query ? { query: input.query } : {}),
@@ -1338,7 +1352,7 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
           options,
         });
       }
-      return requestJson<GeoSearchResponse>('/v1/knowledge/search', {
+      return requestJson<GeoSearchResponse>('/v1/search', {
         query: {
           query: input.query,
           space: input.spaceId ? normalizeHexId(input.spaceId, 'spaceId') : undefined,
@@ -1382,7 +1396,7 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
         ifNoneMatch: options.ifNoneMatch,
         next: options.next,
       };
-      let { response, url } = await executeFetch('/v1/knowledge/subscribe', {
+      let { response, url } = await executeFetch('/v1/subscribe', {
         method: 'POST',
         body: payload,
         contentType: 'application/json',
@@ -1401,11 +1415,11 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
         if (config.onPaymentRequired && !options.paymentSignature) {
           const sig = await config.onPaymentRequired(challenge, {
             url,
-            path: '/v1/knowledge/subscribe',
+            path: '/v1/subscribe',
             method: 'POST',
           });
           if (sig && sig.trim().length > 0) {
-            const retried = await executeFetch('/v1/knowledge/subscribe', {
+            const retried = await executeFetch('/v1/subscribe', {
               method: 'POST',
               body: payload,
               contentType: 'application/json',
@@ -1487,13 +1501,13 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
 
     branches: {
       list(spaceId, input, options) {
-        return requestJson(`/v1/knowledge/spaces/${normalizeHexId(spaceId, 'spaceId')}/branches`, {
+        return requestJson(`/v1/spaces/${normalizeHexId(spaceId, 'spaceId')}/branches`, {
           query: { status: input?.status },
           options,
         });
       },
       create(spaceId, input, options) {
-        return requestJson(`/v1/knowledge/spaces/${normalizeHexId(spaceId, 'spaceId')}/branches`, {
+        return requestJson(`/v1/spaces/${normalizeHexId(spaceId, 'spaceId')}/branches`, {
           method: 'POST',
           body: {
             name: input.name,
@@ -1505,10 +1519,10 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
         });
       },
       get(branchId, options) {
-        return requestJson(`/v1/knowledge/branches/${normalizeHexId(branchId, 'branchId')}`, { options });
+        return requestJson(`/v1/branches/${normalizeHexId(branchId, 'branchId')}`, { options });
       },
       applyEdit(branchId, edit, input, options) {
-        return requestJson(`/v1/knowledge/branches/${normalizeHexId(branchId, 'branchId')}/edit`, {
+        return requestJson(`/v1/branches/${normalizeHexId(branchId, 'branchId')}/edits`, {
           method: 'POST',
           body: {
             key: input?.key ? normalizeHexId(input.key, 'key') : randomUuidHex(),
@@ -1518,7 +1532,7 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
         });
       },
       save(branchId, input, options) {
-        return requestJson(`/v1/knowledge/branches/${normalizeHexId(branchId, 'branchId')}/save`, {
+        return requestJson(`/v1/branches/${normalizeHexId(branchId, 'branchId')}/save`, {
           method: 'POST',
           body: {
             expectedHead: input.expectedHead,
@@ -1529,7 +1543,7 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
         });
       },
       discard(branchId, input, options) {
-        return requestJson(`/v1/knowledge/branches/${normalizeHexId(branchId, 'branchId')}/discard`, {
+        return requestJson(`/v1/branches/${normalizeHexId(branchId, 'branchId')}/discard`, {
           method: 'POST',
           body: {
             expectedHead: input.expectedHead,
@@ -1539,13 +1553,13 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
         });
       },
       diff(branchId, input, options) {
-        return requestJson(`/v1/knowledge/branches/${normalizeHexId(branchId, 'branchId')}/diff`, {
+        return requestJson(`/v1/branches/${normalizeHexId(branchId, 'branchId')}/diff`, {
           query: { against: input?.against, cursor: input?.cursor, limit: input?.limit },
           options,
         });
       },
       rebase(branchId, input, options) {
-        return requestJson(`/v1/knowledge/branches/${normalizeHexId(branchId, 'branchId')}/rebase`, {
+        return requestJson(`/v1/branches/${normalizeHexId(branchId, 'branchId')}/rebase`, {
           method: 'POST',
           body: {
             policy: input?.policy ?? 'fail',
@@ -1555,14 +1569,14 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
         });
       },
       merge(branchId, input, options) {
-        return requestJson(`/v1/knowledge/branches/${normalizeHexId(branchId, 'branchId')}/merge`, {
+        return requestJson(`/v1/branches/${normalizeHexId(branchId, 'branchId')}/merge`, {
           method: 'POST',
           body: { key: input?.key ? normalizeHexId(input.key, 'key') : randomUuidHex() },
           options,
         });
       },
       delete(branchId, options) {
-        return requestJson(`/v1/knowledge/branches/${normalizeHexId(branchId, 'branchId')}`, {
+        return requestJson(`/v1/branches/${normalizeHexId(branchId, 'branchId')}`, {
           method: 'DELETE',
           options,
         });
@@ -1693,14 +1707,14 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
       publish(spaceId, input, options) {
         const sid = normalizeHexId(spaceId, 'spaceId');
         const idempotencyKey = options?.idempotencyKey ?? randomUuidHex();
-        return requestJson<GeoSpaceEditPublishResult>(`/v1/knowledge/spaces/${sid}/edits`, {
+        return requestJson<GeoSpaceEditPublishResult>(`/v1/spaces/${sid}/edits`, {
           method: 'POST',
           body: input,
           options: { ...options, idempotencyKey },
         });
       },
       propose(branchId, input, options) {
-        return requestJson(`/v1/knowledge/branches/${normalizeHexId(branchId, 'branchId')}/change-requests`, {
+        return requestJson(`/v1/branches/${normalizeHexId(branchId, 'branchId')}/proposals`, {
           method: 'POST',
           body: input,
           options,
@@ -1708,19 +1722,21 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
       },
       async list(spaceId, input, options) {
         const res = await requestJson<{
+          proposals?: readonly GeoChangeRequest[];
           edits?: readonly GeoChangeRequest[];
           changeRequests?: readonly GeoChangeRequest[];
-        }>(`/v1/knowledge/spaces/${normalizeHexId(spaceId, 'spaceId')}/change-requests`, {
+        }>(`/v1/spaces/${normalizeHexId(spaceId, 'spaceId')}/proposals`, {
           query: { status: input?.status },
           options,
         });
-        return { edits: res.edits ?? res.changeRequests ?? [] };
+        return { edits: res.proposals ?? res.edits ?? res.changeRequests ?? [] };
       },
       async inbox(input, options) {
         const res = await requestJson<{
+          proposals?: readonly GeoChangeRequest[];
           edits?: readonly GeoChangeRequest[];
           changeRequests?: readonly GeoChangeRequest[];
-        }>('/v1/knowledge/change-requests', {
+        }>('/v1/proposals', {
           query: {
             role: input?.role,
             status: input?.status,
@@ -1729,64 +1745,64 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
           },
           options,
         });
-        return { edits: res.edits ?? res.changeRequests ?? [] };
+        return { edits: res.proposals ?? res.edits ?? res.changeRequests ?? [] };
       },
       get(editId, options) {
-        return requestJson(`/v1/knowledge/change-requests/${normalizeHexId(editId, 'editId')}`, { options });
+        return requestJson(`/v1/proposals/${normalizeHexId(editId, 'editId')}`, { options });
       },
       diff(editId, input, options) {
-        return requestJson(`/v1/knowledge/change-requests/${normalizeHexId(editId, 'editId')}/diff`, {
+        return requestJson(`/v1/proposals/${normalizeHexId(editId, 'editId')}/diff`, {
           query: { against: input?.against, cursor: input?.cursor, limit: input?.limit },
           options,
         });
       },
       comments(editId, options) {
-        return requestJson(`/v1/knowledge/change-requests/${normalizeHexId(editId, 'editId')}/comments`, { options });
+        return requestJson(`/v1/proposals/${normalizeHexId(editId, 'editId')}/comments`, { options });
       },
       addComment(editId, body, options) {
-        return requestJson(`/v1/knowledge/change-requests/${normalizeHexId(editId, 'editId')}/comments`, {
+        return requestJson(`/v1/proposals/${normalizeHexId(editId, 'editId')}/comments`, {
           method: 'POST',
           body: { body },
           options,
         });
       },
       update(editId, input, options) {
-        return requestJson(`/v1/knowledge/change-requests/${normalizeHexId(editId, 'editId')}/update`, {
-          method: 'POST',
+        return requestJson(`/v1/proposals/${normalizeHexId(editId, 'editId')}`, {
+          method: 'PATCH',
           body: input,
           options,
         });
       },
       approve(editId, input, options) {
-        return requestJson(`/v1/knowledge/change-requests/${normalizeHexId(editId, 'editId')}/approve`, {
+        return requestJson(`/v1/proposals/${normalizeHexId(editId, 'editId')}/reviews`, {
           method: 'POST',
-          body: input ?? {},
+          body: { decision: 'approve', ...(input?.note ? { note: input.note } : {}) },
           options,
         });
       },
       requestChanges(editId, note, options) {
-        return requestJson(`/v1/knowledge/change-requests/${normalizeHexId(editId, 'editId')}/request-changes`, {
+        return requestJson(`/v1/proposals/${normalizeHexId(editId, 'editId')}/reviews`, {
           method: 'POST',
-          body: { note },
+          body: { decision: 'request_changes', note },
           options,
         });
       },
       reject(editId, note, options) {
-        return requestJson(`/v1/knowledge/change-requests/${normalizeHexId(editId, 'editId')}/reject`, {
+        return requestJson(`/v1/proposals/${normalizeHexId(editId, 'editId')}/reviews`, {
           method: 'POST',
-          body: { note },
+          body: { decision: 'reject', note },
           options,
         });
       },
       merge(editId, options) {
-        return requestJson(`/v1/knowledge/change-requests/${normalizeHexId(editId, 'editId')}/merge`, {
+        return requestJson(`/v1/proposals/${normalizeHexId(editId, 'editId')}/merge`, {
           method: 'POST',
           body: {},
           options,
         });
       },
       close(editId, options) {
-        return requestJson(`/v1/knowledge/change-requests/${normalizeHexId(editId, 'editId')}/close`, {
+        return requestJson(`/v1/proposals/${normalizeHexId(editId, 'editId')}/close`, {
           method: 'POST',
           body: {},
           options,
@@ -1907,7 +1923,7 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
         const body = new Uint8Array(bytes.byteLength);
         body.set(bytes);
         const query = input.dedup ? { dedup: true } : undefined;
-        let { response, url } = await executeFetch('/v1/files/upload', {
+        let { response, url } = await executeFetch('/v1/files', {
           method: 'POST',
           query,
           body,
@@ -1927,11 +1943,11 @@ export function createGeoClient(config: GeoClientOptions = {}): GeoClient {
           if (config.onPaymentRequired && !options?.paymentSignature) {
             const sig = await config.onPaymentRequired(challenge, {
               url,
-              path: '/v1/files/upload',
+              path: '/v1/files',
               method: 'POST',
             });
             if (sig && sig.trim().length > 0) {
-              const retried = await executeFetch('/v1/files/upload', {
+              const retried = await executeFetch('/v1/files', {
                 method: 'POST',
                 query,
                 body,

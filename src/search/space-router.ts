@@ -4,7 +4,7 @@
  * Narrowing initial node search (`mode: 'hybrid'` / `mode: 'vector'`) to relevant curated Spaces
  * eliminates cross-region WAN fan-out to bulk dataset shards (`sjc`/`fra`) and cuts `nyc` scan
  * work from 2,354 Spaces down to the relevant subset (typically 4–24 Spaces, capped only by
- * Relay's wire limit of 32). Graph traversal (`POST /v1/knowledge/query`) then expands across the
+ * Relay's wire limit of 32). Graph traversal (`POST /v1/query`) then expands across the
  * full cross-Space join neighborhood so edges crossing Spaces are never missed.
  */
 

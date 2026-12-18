@@ -1,5 +1,5 @@
 /**
- * Pure, Injection-Safe ISO GQL Search Plan Compiler & Wire Row Decoder (`POST /v1/knowledge/query`).
+ * Pure, Injection-Safe ISO GQL Search Plan Compiler & Wire Row Decoder (`POST /v1/query`).
  *
  * Architectural fixes over legacy `gql-search.ts`:
  *   1. Three-valued `NULL` safety: `(n.\`desc\` IS NULL OR NOT toLower(n.\`desc\`) CONTAINS $p)`
@@ -839,7 +839,7 @@ function gqlValueToRawCell(val: unknown): SearchWireRawCell {
 }
 
 /**
- * Decodes Relay `POST /v1/knowledge/query` rows while preserving per-row `spaceId` provenance
+ * Decodes Relay `POST /v1/query` rows while preserving per-row `spaceId` provenance
  * whenever Relay supplies it on the entity cell or row envelope (falling back to `defaultSpaceId`).
  */
 export function decodeRelayGqlRows(
@@ -932,7 +932,7 @@ export function isRelayGqlEnabled(explicitToken?: string, breaker: CircuitBreake
 }
 
 /**
- * Executes a compiled ISO GQL search query against Relay (`POST /v1/knowledge/query`).
+ * Executes a compiled ISO GQL search query against Relay (`POST /v1/query`).
  */
 export async function executeRelaySearchGql(opts: {
   readonly compiled: CompiledGqlSearchPlan;
@@ -965,7 +965,7 @@ export async function executeRelaySearchGql(opts: {
   const requestSignal = opts.signal ? AbortSignal.any([opts.signal, timeoutSignal]) : timeoutSignal;
 
   try {
-    const res = await f(`${relayOrigin}/v1/knowledge/query`, {
+    const res = await f(`${relayOrigin}/v1/query`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -1026,7 +1026,7 @@ export async function fetchOntologyNonIndexedTypeIds(opts?: {
   ).replace(/\/+$/, '');
   const f = opts?.fetchImpl ?? fetch;
   try {
-    const res = await f(`${relayOrigin}/v1/knowledge/query`, {
+    const res = await f(`${relayOrigin}/v1/query`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
