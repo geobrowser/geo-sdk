@@ -1930,7 +1930,9 @@ export function hasSportLeagueConflict(query: string, candidateText: string): bo
   const isFootballQ = /\b(?:nfl|american football)\b/.test(ql);
   const isBaseballQ = /\b(?:mlb|baseball)\b/.test(ql);
   const isHockeyQ = /\b(?:nhl|hockey)\b/.test(ql);
-  const isSoccerQ = /\b(?:mls|soccer)\b/.test(ql);
+  const isSoccerQ =
+    /\b(?:mls|soccer|premier league|la liga|bundesliga|serie a|champions league|football clubs?)\b/.test(ql) &&
+    !/\b(?:cricket|ipl|indian premier league)\b/.test(ql);
   if (
     isBasketballQ &&
     /\b(?:baseball|mlb|nfl|american football|football|hockey|nhl|soccer|mls|cricket|ipl|super kings|tennis|golf|rugby|formula one|f1)\b/.test(

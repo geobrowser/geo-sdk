@@ -295,6 +295,8 @@ const WIKIMEDIA_STUB_DESC_RE = /^wikimedia\s+(?:list|disambiguation|category|tem
 const SYSTEM_SPACE_DESC_RE = /^system entity for space\b/i;
 const WIKIDATA_WORK_DESC_TITLE_RE =
   /^(?:19|20)\d{2}\s+(?:[a-z0-9'/-]+\s+){0,5}(?:film|movie|album|song|book|novel|series|game|episode|documentary)(?:\s+(?:by|directed\s+by|written\s+by)\b|$)/i;
+const WIKIDATA_NATIONALITY_WORK_STUB_RE =
+  /^(?:South\s+Korean|North\s+Korean|American|British|French|Japanese|German|Italian|Spanish|Chinese|Indian|Mexican|Canadian|Australian|Russian|Swedish|Danish|Polish|Hong\s+Kong)\s+(?:[a-z0-9'/-]+\s+){0,5}(?:film|movie|album|song|book|novel|series|game|documentary)$/i;
 const WIKIDATA_PLACE_DESC_TITLE_RE =
   /^(?:[a-z'-]+\s+){0,3}(?:building|museum|gallery|restaurant|hotel|park|church|cathedral|palace|monument|attraction|landmark|venue|school|university|hospital|company|organization|film|movie|book|album|song)\s+(?:in|of|at|from)\s+/i;
 const WIKIDATA_ORG_DESC_TITLE_RE =
@@ -308,7 +310,7 @@ function isDescriptionAsTitleStub(name: string, description?: string, popularity
   const trimmed = name.trim();
   if (!trimmed) return false;
   if (SUPPLEMENTARY_SOURCE_STUB_RE.test(trimmed)) return true;
-  if (WIKIDATA_WORK_DESC_TITLE_RE.test(trimmed)) return true;
+  if (WIKIDATA_WORK_DESC_TITLE_RE.test(trimmed) || WIKIDATA_NATIONALITY_WORK_STUB_RE.test(trimmed)) return true;
   if (WIKIDATA_BIO_DESC_TITLE_RE.test(trimmed)) return true;
   if (trimmed.endsWith('.') && WIKIDATA_ORG_DESC_TITLE_RE.test(trimmed)) return true;
   if (!description?.trim() && popularity === 0 && trimmed.endsWith('.') && WIKIDATA_PLACE_DESC_TITLE_RE.test(trimmed)) {
