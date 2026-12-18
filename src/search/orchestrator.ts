@@ -1569,7 +1569,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
                 )
               : ir.factoid?.relation === 'creator'
                 ? new RegExp(
-                    `\\b(?:created|painted|invented|designed|composed|creator\\s+of|inventor\\s+of)\\s+(?:the\\s+)?${escapeRegExp(factoidAnchorNorm)}\\b`,
+                    `\\b(?:created|painted|invented|discovered|designed|composed|creator\\s+of|inventor\\s+of|discoverer\\s+of)\\s+(?:the\\s+)?${escapeRegExp(factoidAnchorNorm)}\\b`,
                     'i',
                   )
                 : null

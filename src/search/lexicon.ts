@@ -1118,8 +1118,6 @@ export const HEAD_NOUN_SYNONYMS: Readonly<Record<string, readonly string[]>> = {
     'towers',
     'cathedral',
     'cathedrals',
-    'bridge',
-    'bridges',
     'architecture',
   ],
   nationalpark: ['park', 'parks'],
@@ -1725,6 +1723,7 @@ export function normalizeCrossLingualQuery(raw: string): string {
       .replace(/大阪/g, 'Osaka ')
       .replace(/新宿/g, 'Shinjuku ')
       .replace(/渋谷/g, 'Shibuya ')
+      .replace(/日本/g, 'Japanese ')
       .replace(/の/g, ' ')
       .replace(/ラーメン/g, 'ramen')
       .replace(/寿司/g, 'sushi')
@@ -1736,6 +1735,22 @@ export function normalizeCrossLingualQuery(raw: string): string {
       .replace(/神社/g, 'shrines')
       .replace(/公園/g, 'parks')
       .replace(/居酒屋/g, 'izakaya')
+      .replace(/映画/g, 'films')
+      .replace(/小説|書籍/g, 'books')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+  if (/[\uac00-\ud7af]/.test(q)) {
+    return q
+      .replace(/서울/g, 'Seoul ')
+      .replace(/부산/g, 'Busan ')
+      .replace(/제주/g, 'Jeju ')
+      .replace(/한국/g, 'Korean ')
+      .replace(/카페/g, 'cafes')
+      .replace(/식당|맛집|레스토랑/g, 'restaurants')
+      .replace(/박물관|미술관/g, 'museums')
+      .replace(/호텔/g, 'hotels')
+      .replace(/영화/g, 'films')
       .replace(/\s+/g, ' ')
       .trim();
   }

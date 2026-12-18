@@ -2479,6 +2479,10 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
         { id: '2adf710d660b463da28bc5affe4fdde1', name: 'Judge' },
         { id: '3602d900000040008000000000000088', name: 'Court' },
         { id: '69844c6ba91546fc86f195ccb1b35732', name: 'Legal instrument' },
+        { id: '65543a6fb68248f08b2bbd78c56f61e4', name: 'Bridge' },
+        { id: '36d5a7ab07a44fa59021ea257187bc31', name: 'Software' },
+        { id: '00000000000040008000000000000077', name: 'Building' },
+        { id: '00000000000040008000000000000066', name: 'Cafe' },
       ],
       subtypeEdges: [],
       properties: [],
@@ -2514,6 +2518,16 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
     expect(parseNaturalLanguageIntent('United States Code titles', ont3).matchedTypes[0]?.name).toBe(
       'Legal instrument',
     );
+    expect(parseNaturalLanguageIntent('famous bridges in San Francisco', ont3).matchedTypes.map(t => t.name)).toEqual([
+      'Bridge',
+    ]);
+    const dbIntent = parseNaturalLanguageIntent('open source databases', ont3);
+    expect(dbIntent.matchedTypes[0]?.name).toBe('Software');
+    expect(dbIntent.qualifierTokens).toContain('databases');
+    expect(parseNaturalLanguageIntent(normalizeCrossLingualQuery('日本の映画'), ont3).matchedTypes[0]?.name).toBe('Film');
+    const seoulCafe = parseNaturalLanguageIntent(normalizeCrossLingualQuery('서울 카페'), ont3);
+    expect(seoulCafe.matchedTypes[0]?.name).toBe('Cafe');
+    expect(seoulCafe.locationPhrase).toBe('Seoul');
 
     // Strong location verification (city Space / description) outranks empty-description name-only hits ("Paris Bistro")
     const parisRes = await smartSearch({
