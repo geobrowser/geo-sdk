@@ -464,9 +464,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     for (const sid of liveGraph?.typeSpaceIdsById.get(t.id) ?? []) routedTypeSpaces.push(sid);
   }
   const targetAffinitySpaces = new Set<string>(
-    isScoped
-      ? explicitSpaces
-      : [...new Set([...spaceRoute.spaceIds, ...routedTypeSpaces])].slice(0, 24),
+    isScoped ? explicitSpaces : [...new Set([...spaceRoute.spaceIds, ...routedTypeSpaces])].slice(0, 24),
   );
 
   const cancel = new SearchCancellationTree({ callerSignal: opts.signal });

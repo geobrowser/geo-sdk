@@ -8,9 +8,14 @@
  * full cross-Space join neighborhood so edges crossing Spaces are never missed.
  */
 
-import { normalizeHexId, isValidHexId } from '../relay/identity.js';
+import { isValidHexId, normalizeHexId } from '../relay/identity.js';
 import { expandLocationAdminVariants, foldDiacritics, normalizeLocationSync } from './lexicon.js';
-import type { DynamicOntologyIndex, IndexedOntologyType, LiveOntologyGraph, LiveOntologySpaceRecord } from './ontology.js';
+import type {
+  DynamicOntologyIndex,
+  IndexedOntologyType,
+  LiveOntologyGraph,
+  LiveOntologySpaceRecord,
+} from './ontology.js';
 import type { ParsedNlIntent } from './plan-ir.js';
 
 /** Relay's wire cap (`domain.max_gql_spaces = 32`). */
@@ -24,15 +29,79 @@ const RAW_BULK_DATASET_IDS = new Set<string>([
 ]);
 
 const ROUTER_STOPWORDS = new Set<string>([
-  'a', 'an', 'the', 'in', 'on', 'at', 'of', 'for', 'to', 'by', 'from', 'with', 'about', 'into',
-  'and', 'or', 'not', 'no', 'without', 'near', 'around', 'best', 'top', 'good', 'great', 'new',
-  'old', 'popular', 'famous', 'most', 'all', 'some', 'any', 'who', 'what', 'where', 'when', 'which',
-  'how', 'is', 'are', 'was', 'were', 'be', 'been', 'that', 'this', 'these', 'those', 'vs', 'versus',
-  'like', 'similar', 'directed', 'written', 'created', 'designed', 'founded', 'built', 'made',
-  'structured', 'knowledge', 'space', 'covering', 'within', 'curated', 'geo', 'related', 'general',
+  'a',
+  'an',
+  'the',
+  'in',
+  'on',
+  'at',
+  'of',
+  'for',
+  'to',
+  'by',
+  'from',
+  'with',
+  'about',
+  'into',
+  'and',
+  'or',
+  'not',
+  'no',
+  'without',
+  'near',
+  'around',
+  'best',
+  'top',
+  'good',
+  'great',
+  'new',
+  'old',
+  'popular',
+  'famous',
+  'most',
+  'all',
+  'some',
+  'any',
+  'who',
+  'what',
+  'where',
+  'when',
+  'which',
+  'how',
+  'is',
+  'are',
+  'was',
+  'were',
+  'be',
+  'been',
+  'that',
+  'this',
+  'these',
+  'those',
+  'vs',
+  'versus',
+  'like',
+  'similar',
+  'directed',
+  'written',
+  'created',
+  'designed',
+  'founded',
+  'built',
+  'made',
+  'structured',
+  'knowledge',
+  'space',
+  'covering',
+  'within',
+  'curated',
+  'geo',
+  'related',
+  'general',
 ]);
 
-const ACADEMIC_QUERY_RE = /\b(paper|papers|journal|openalex|pubmed|citation|citations|doi|preprint|arxiv|study|studies)\b/i;
+const ACADEMIC_QUERY_RE =
+  /\b(paper|papers|journal|openalex|pubmed|citation|citations|doi|preprint|arxiv|study|studies)\b/i;
 
 export interface ScoredSpaceRoute {
   readonly spaceId: string;
