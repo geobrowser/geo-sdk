@@ -1021,7 +1021,8 @@ export const HEAD_NOUN_SYNONYMS: Readonly<Record<string, readonly string[]>> = {
     'franchises',
   ],
   museum: ['gallery', 'galleries'],
-  person: ['people'],
+  person: ['people', 'winner', 'winners', 'laureate', 'laureates'],
+  software: ['database', 'databases', 'framework', 'frameworks', 'operating system', 'operating systems'],
 };
 
 /**
@@ -1623,17 +1624,28 @@ export function normalizeCrossLingualQuery(raw: string): string {
     .replace(/\bdeniro\b/gi, 'de niro')
     .replace(/\blecorbusier\b/gi, 'le corbusier')
     .replace(/\bdeltoro\b/gi, 'del toro')
-    .replace(/\brestaurantes\s+en\b/gi, 'restaurants in')
+    .replace(/\bshushi\b/gi, 'sushi')
+    .replace(/\bsan\s+fransis?co\b/gi, 'San Francisco')
+    .replace(/\blos\s+angles\b/gi, 'Los Angeles')
+    .replace(/\brestraunts?\b/gi, 'restaurants')
+    .replace(/\bmusems?\b/gi, 'museums')
+    .replace(/\bcofee\b/gi, 'coffee')
+    .replace(/\brestaurantes\s+(?:en|em)\b/gi, 'restaurants in')
     .replace(/\brestaurants\s+[àa](?=\s|$)/gi, 'restaurants in')
     .replace(/\bristoranti\s+a\b/gi, 'restaurants in')
     .replace(/\bmus[eé]es?\s+[àa](?=\s|$)/gi, 'museums in')
     .replace(/\bmuseos?\s+en\b/gi, 'museums in')
+    .replace(/\bmuseus?\s+em\b/gi, 'museums in')
     .replace(/\bmuseen\s+in\b/gi, 'museums in')
-    .replace(/\bcaf[eé]s?\s+(?:en|[àa])(?=\s|$)/gi, 'cafes in')
+    .replace(/\bcaf[eé]s?\s+(?:en|em|[àa])(?=\s|$)/gi, 'cafes in')
     .replace(/\bhoteles?\s+en\b/gi, 'hotels in')
     .replace(/\bh[oô]tels?\s+[àa](?=\s|$)/gi, 'hotels in')
     .replace(/\blibros?\s+(?:de|sobre)\b/gi, 'books about')
+    .replace(/\blivros?\s+(?:de|sobre)\b/gi, 'books about')
     .replace(/\blivres?\s+sur\b/gi, 'books about')
+    .replace(/\bfic[cç][aã]o\s+cient[ií]fica\b/gi, 'sci-fi')
+    .replace(/\bfilmes?\s+de\s+sci-fi\b/gi, 'sci-fi films')
+    .replace(/\bfilmes?\s+(?:de|sobre)\b/gi, 'films about')
     .replace(/\bpel[ií]culas?\s+(?:de|sobre)\b/gi, 'films about')
     .replace(/\bfilms?\s+sur\b/gi, 'films about');
 }

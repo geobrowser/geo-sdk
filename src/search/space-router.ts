@@ -55,6 +55,9 @@ const CURATED_TYPE_FALLBACK_SPACES: Readonly<Record<string, readonly string[]>> 
   '29b322d0aa954f0b880d1a2dab4a3a54': ['6f76b05083a84af4adcd0a91b5b28278', 'b103705b831e4d56bc00352193134248'], // Funder -> Research Funding, Science
   c4ee9fa40486495791a8ea17dafc75f1: ['a178b82556fc4ffc952625294633d3b8', '656f94632d0a419e92be9752d962e49f'], // Court case -> Law, US Law
   '0b9c6107457c4bbfbdce842ca11023d0': ['184bb77757b149bea9c8104914c98bbd', '4582fbbee28a16589154f7e36f1ee3c5'], // Politician -> Politics, US Politics
+  '4c81561d1f9541319cdddd20ab831ba2': ['b5a31f8182b042437ede0f84ee02f104'], // Podcast -> Podcasts
+  '972d201ad78045689e01543f67b26bee': ['b5a31f8182b042437ede0f84ee02f104'], // Episode -> Podcasts
+  '36d5a7ab07a44fa59021ea257187bc31': ['2448c0df9955470c9f519c894bb03ebb', '870e3b3068661e6280fad2ab456829bc'], // Software -> Software, Technology
 };
 
 const REMOTE_BULK_DATASET_NAME_RE =

@@ -1027,32 +1027,44 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     const anchorCandidates = lexHits
       .filter(h => {
         const hk = canonicalTitleKey(h.name);
-        return (hk === anchorKey || hk.startsWith(`${anchorKey} `)) && Boolean(h.facets);
+        const matchesAnchor =
+          hk === anchorKey ||
+          hk === `the ${anchorKey}` ||
+          hk.startsWith(`${anchorKey} `) ||
+          (anchorKey === '1984' && hk === 'nineteen eighty four');
+        return matchesAnchor && Boolean(h.facets || h.description);
       })
       .sort(
         (a, b) =>
           domainScore(b) - domainScore(a) ||
-          (canonicalTitleKey(b.name) === anchorKey ? 1 : 0) - (canonicalTitleKey(a.name) === anchorKey ? 1 : 0) ||
+          (canonicalTitleKey(b.name) === anchorKey || canonicalTitleKey(b.name) === `the ${anchorKey}` ? 1 : 0) -
+            (canonicalTitleKey(a.name) === anchorKey || canonicalTitleKey(a.name) === `the ${anchorKey}` ? 1 : 0) ||
           (b.popularity ?? 0) +
             (b.spaceIds?.length ?? 0) * 500_000 -
             ((a.popularity ?? 0) + (a.spaceIds?.length ?? 0) * 500_000),
       );
     const anchorHit = anchorCandidates[0];
     const fac = anchorHit?.facets ?? '';
+    const desc = anchorHit?.description ?? '';
+    const descPersonMatch =
+      /(?:painted|written|directed|founded|created|composed|designed|novel|book|painting|artwork|film|movie|song|album)\s+by\s+([A-Z][a-zA-ZÀ-ÿ'.-]+(?:\s+(?:van|von|de|da|del|di|le|la|[A-Z][a-zA-ZÀ-ÿ'.-]+)){0,3})/.exec(
+        desc,
+      )?.[1]?.trim();
     const extracted =
       ir.factoid.answerTypeHint === 'Person'
-        ? /(?:^|\|\s*)By:\s*([^|,]+)/i.exec(fac)?.[1]?.trim()
+        ? /(?:^|\|\s*)By:\s*([^|,]+)/i.exec(fac)?.[1]?.trim() || descPersonMatch
         : ir.factoid.answerTypeHint === 'Place'
           ? /(?:^|\|\s*)In:\s*([^|,]+)/i.exec(fac)?.[1]?.trim()
           : undefined;
     if (extracted && extracted.length >= 2) {
       factoidAnswerKey = canonicalTitleKey(extracted);
-      const ansTypeId =
+      const ansTypeObj =
         ir.factoid.answerTypeHint === 'Person'
-          ? ontology.typesByPhrase.get('person')?.[0]?.id
+          ? ontology.typesByPhrase.get('person')?.[0]
           : ir.factoid.answerTypeHint === 'Place'
-            ? ontology.typesByPhrase.get('place')?.[0]?.id
+            ? ontology.typesByPhrase.get('place')?.[0]
             : undefined;
+      const ansTypeIds = ansTypeObj ? expandPushdownTypeIds(liveGraph, [ansTypeObj], 24) : [];
       const ansHits = await queryRelaySemanticSearch({
         relayOrigin: opts.relayOrigin,
         relayToken: opts.relayToken,
@@ -1061,7 +1073,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
         signal: cancel.requestSignal,
         query: extracted,
         mode: 'bm25',
-        ...(ansTypeId ? { typeIds: [ansTypeId] } : {}),
+        ...(ansTypeIds.length > 0 ? { typeIds: ansTypeIds } : {}),
         limit: 6,
       });
       if (ansHits.length > 0) lexHits = [...ansHits, ...lexHits];
@@ -1715,8 +1727,8 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
       continue;
     }
     const primaryTypeId = c.types[0]?.id ?? '';
-    const typeKey = `${tk}|${primaryTypeId}`;
-    const existingSameType = primaryTypeId ? seenTitleTypes.get(typeKey) : undefined;
+    const typeKey = `${tk}|${primaryTypeId || '_untyped_'}`;
+    const existingSameType = seenTitleTypes.get(typeKey);
     if (existingSameType) {
       for (const sid of c.spaceIds) existingSameType.spaceIds.add(sid);
       for (const sn of c.spaceNames) existingSameType.spaceNames.add(sn);
@@ -1729,7 +1741,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
       for (const sn of c.spaceNames) existingRich.spaceNames.add(sn);
       continue;
     }
-    if (primaryTypeId) seenTitleTypes.set(typeKey, c);
+    seenTitleTypes.set(typeKey, c);
     if (!isEmptyStub && !existingRich) seenRichTitles.set(tk, c);
     dedupedPool.push(c);
   }

@@ -2307,5 +2307,47 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
     });
     expect(nolanRes.results[0]?.name).toBe('Inception');
     expect(nolanRes.results[0]?.popularity).toBe(3500000);
+
+    // 6. Typos, Portuguese cross-lingual, winners/software synonyms, untyped dedup & description factoids
+    expect(normalizeCrossLingualQuery('shushi in san fransisco')).toBe('sushi in San Francisco');
+    expect(normalizeCrossLingualQuery('filmes de ficção científica')).toBe('sci-fi films');
+    const nobelIntent = parseNaturalLanguageIntent('female Nobel Prize winners', ontology);
+    expect(nobelIntent.matchedTypes.some(t => t.name.toLowerCase() === 'person')).toBe(false); // graph has no Person type above; verify via full type graph below
+    const fullGraph = buildLiveOntologyGraph({
+      types: [
+        { id: '7ed45f2bc48b419e8e4664d5ff680b0d', name: 'Person' },
+        { id: '36d5a7ab07a44fa59021ea257187bc31', name: 'Software' },
+        { id: '4c81561d1f9541319cdddd20ab831ba2', name: 'Podcast' },
+      ],
+      subtypeEdges: [],
+      properties: [],
+      spaces: [
+        { id: '2448c0df9955470c9f519c894bb03ebb', name: 'Software' },
+        { id: 'b5a31f8182b042437ede0f84ee02f104', name: 'Podcasts' },
+      ],
+    });
+    const fullOnt = buildOntologyIndexFromLiveGraph(fullGraph);
+    expect(parseNaturalLanguageIntent('female Nobel Prize winners', fullOnt).matchedTypes[0]?.name).toBe('Person');
+    const dbIntent = parseNaturalLanguageIntent('open source databases', fullOnt);
+    expect(dbIntent.matchedTypes[0]?.name).toBe('Software');
+    expect(
+      selectRelevantSpaces({
+        normalizedQuery: 'open source databases',
+        intent: dbIntent,
+        reconciledTypes: dbIntent.matchedTypes,
+        ontology: fullOnt,
+        liveGraph: fullGraph,
+      }).spaceIds,
+    ).toContain('2448c0df9955470c9f519c894bb03ebb');
+    const podIntent = parseNaturalLanguageIntent('podcasts about artificial intelligence', fullOnt);
+    expect(
+      selectRelevantSpaces({
+        normalizedQuery: 'podcasts about artificial intelligence',
+        intent: podIntent,
+        reconciledTypes: podIntent.matchedTypes,
+        ontology: fullOnt,
+        liveGraph: fullGraph,
+      }).spaceIds,
+    ).toContain('b5a31f8182b042437ede0f84ee02f104');
   });
 });
