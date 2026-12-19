@@ -106,27 +106,33 @@ export type CircuitState = 'closed' | 'open' | 'half_open';
 
 export interface CircuitBreakerOptions {
   readonly cooldownMs?: number;
+  readonly maxCooldownMs?: number;
   readonly failureThreshold?: number;
   readonly now?: () => number;
 }
 
 /**
- * Explicit 3-state (`closed` | `open` | `half_open`) circuit breaker for external search/GQL legs.
+ * Explicit 3-state (`closed` | `open` | `half_open`) circuit breaker for external search/GQL legs
+ * with bounded exponential backoff (`cooldownMs` -> `maxCooldownMs`).
  *
- * Invariant: Caller cancellation (`AbortError` or `callerSignal.aborted`) NEVER trips the breaker.
+ * Invariant: Caller cancellation (`AbortError`/`TimeoutError`) and rate limiting (`HTTP 429`)
+ * NEVER trip the breaker (`geo-db#28`).
  */
 export class CircuitBreaker {
   private stateTag: CircuitState = 'closed';
   private openedUntil = 0;
   private consecutiveFailures = 0;
+  private consecutiveTrips = 0;
   private halfOpenProbeInFlight = false;
   private readonly cooldownMs: number;
+  private readonly maxCooldownMs: number;
   private readonly failureThreshold: number;
   private readonly now: () => number;
 
   constructor(options: CircuitBreakerOptions = {}) {
-    this.cooldownMs = options.cooldownMs ?? 5 * 60_000;
-    this.failureThreshold = Math.max(1, options.failureThreshold ?? 3);
+    this.cooldownMs = options.cooldownMs ?? 5_000;
+    this.maxCooldownMs = Math.max(this.cooldownMs, options.maxCooldownMs ?? this.cooldownMs);
+    this.failureThreshold = Math.max(1, options.failureThreshold ?? 5);
     this.now = options.now ?? Date.now;
   }
 
@@ -156,6 +162,7 @@ export class CircuitBreaker {
   recordSuccess(): void {
     this.stateTag = 'closed';
     this.consecutiveFailures = 0;
+    this.consecutiveTrips = 0;
     this.openedUntil = 0;
     this.halfOpenProbeInFlight = false;
   }
@@ -163,12 +170,16 @@ export class CircuitBreaker {
   /** Immediately opens the circuit on definitive auth/quota refusals (`401`, `402`, `403`). */
   tripAuthOrQuota(customCooldownMs?: number): void {
     this.stateTag = 'open';
-    this.openedUntil = this.now() + (customCooldownMs ?? this.cooldownMs);
+    this.openedUntil = this.now() + (customCooldownMs ?? this.maxCooldownMs);
     this.halfOpenProbeInFlight = false;
   }
 
-  recordFailure(opts?: { readonly callerSignal?: AbortSignal; readonly error?: unknown }): void {
-    if (opts?.callerSignal?.aborted || isAbortError(opts?.error)) {
+  recordFailure(opts?: {
+    readonly callerSignal?: AbortSignal;
+    readonly error?: unknown;
+    readonly httpStatus?: number;
+  }): void {
+    if (opts?.callerSignal?.aborted || isAbortError(opts?.error) || opts?.httpStatus === 429) {
       if (this.stateTag === 'half_open') {
         this.halfOpenProbeInFlight = false;
       }
@@ -176,8 +187,10 @@ export class CircuitBreaker {
     }
     this.consecutiveFailures += 1;
     if (this.stateTag === 'half_open' || this.consecutiveFailures >= this.failureThreshold) {
+      const backoff = Math.min(this.maxCooldownMs, this.cooldownMs * 2 ** Math.min(this.consecutiveTrips, 4));
+      this.consecutiveTrips += 1;
       this.stateTag = 'open';
-      this.openedUntil = this.now() + this.cooldownMs;
+      this.openedUntil = this.now() + backoff;
       this.halfOpenProbeInFlight = false;
     }
   }
@@ -186,6 +199,7 @@ export class CircuitBreaker {
     this.stateTag = 'closed';
     this.openedUntil = 0;
     this.consecutiveFailures = 0;
+    this.consecutiveTrips = 0;
     this.halfOpenProbeInFlight = false;
   }
 }

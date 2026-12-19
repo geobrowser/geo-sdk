@@ -116,6 +116,81 @@ export const EXCLUDED_INTERNAL_TYPE_NAMES: ReadonlySet<string> = new Set([
   'embedding recipe',
 ]);
 
+/** Explicit score orientation & scale tag preventing cross-channel DBSF pooling (`geo-db#28`). */
+export type ScoreKind = 'hybrid_dbsf' | 'bm25_raw' | 'vector_cosine' | 'vector_distance' | 'typeahead' | 'exact';
+
+/** Converts a raw channel score to higher-is-better orientation before normalization (`geo-db#28`). */
+export function orientChannelScore(raw: number, kind: ScoreKind): number {
+  if (!Number.isFinite(raw)) return 0;
+  if (kind === 'vector_distance') {
+    // Cosine distance `d = 1 - cos` is lower-is-better; invert to similarity `1 - d` in `[-1, 1]`.
+    return Math.max(0, Math.min(1, 1 - raw));
+  }
+  return raw;
+}
+
+export interface HomogeneousChannelHit {
+  readonly id: string;
+  readonly scoreKind: ScoreKind;
+  readonly rawScore: number;
+  /** True when the server already returned calibrated `[0, 1]` DBSF scores (`Mode.dbsf`). */
+  readonly serverCalibrated?: boolean;
+}
+
+/**
+ * Normalizes heterogeneous search hits strictly per homogeneous `scoreKind` channel (`geo-db#28`),
+ * converting `vector_distance` to similarity before DBSF and preserving server-calibrated DBSF scores
+ * directly without re-pooling incompatible score scales (`0.03` hybrid vs `25.0` BM25).
+ */
+export function normalizeHomogeneousChannels(hits: readonly HomogeneousChannelHit[]): Map<string, number> {
+  const buckets = new Map<ScoreKind, HomogeneousChannelHit[]>();
+  for (const h of hits) {
+    if (!h.id) continue;
+    const list = buckets.get(h.scoreKind);
+    if (list) list.push(h);
+    else buckets.set(h.scoreKind, [h]);
+  }
+  const bestById = new Map<string, number>();
+  for (const [kind, items] of buckets) {
+    const oriented = items.map(h => orientChannelScore(h.rawScore, kind));
+    const allCalibrated = kind === 'hybrid_dbsf' && items.every(h => h.serverCalibrated === true);
+    const normalized = allCalibrated
+      ? oriented.map(s => Math.max(0, Math.min(1, s)))
+      : computeDbsfNormalizedScores(oriented);
+    for (let i = 0; i < items.length; i++) {
+      const id = items[i]!.id;
+      const s = normalized[i] ?? 0;
+      if (s > (bestById.get(id) ?? -1)) bestById.set(id, s);
+    }
+  }
+  return bestById;
+}
+
+/** Minimum cross-encoder `rerankScore` that places a hit into Tier 1 ahead of unreranked tail hits. */
+export const RERANK_TIER_FLOOR = 0.35;
+
+/**
+ * Two-tier final ranking comparator preserving server cross-encoder `rerankScore` monotonicity
+ * (`geo-db#28`): Tier-1 reranked hits (`rerankScore >= 0.35`) stay strictly above unreranked tail
+ * hits and sort by `0.85 * rerankScore + 0.15 * fallbackScore`, never inverted by client priors.
+ */
+export function compareTwoTierRank(
+  a: { readonly rerankScore?: number; readonly fallbackScore: number },
+  b: { readonly rerankScore?: number; readonly fallbackScore: number },
+): number {
+  const ra = typeof a.rerankScore === 'number' && Number.isFinite(a.rerankScore) ? a.rerankScore : undefined;
+  const rb = typeof b.rerankScore === 'number' && Number.isFinite(b.rerankScore) ? b.rerankScore : undefined;
+  const aTier1 = ra !== undefined && ra >= RERANK_TIER_FLOOR;
+  const bTier1 = rb !== undefined && rb >= RERANK_TIER_FLOOR;
+  if (aTier1 !== bTier1) return aTier1 ? -1 : 1;
+  if (aTier1 && bTier1) {
+    const ka = 0.85 * ra! + 0.15 * Math.max(0, Math.min(1, a.fallbackScore));
+    const kb = 0.85 * rb! + 0.15 * Math.max(0, Math.min(1, b.fallbackScore));
+    if (kb !== ka) return kb - ka;
+  }
+  return b.fallbackScore - a.fallbackScore;
+}
+
 /**
  * Distribution-Based Score Fusion (DBSF) normalization: maps raw retrieval scores into `[0, 1]`
  * using `mean +/- 3 * stddev`, preserving true confidence gaps while falling back smoothly to

@@ -8,6 +8,7 @@ import {
   buildLiveOntologyGraphFromSchema,
   buildOntologyIndexFromLiveGraph,
   CircuitBreaker,
+  compareTwoTierRank,
   compileAuthorityScanToGql,
   compileFactoidToGql,
   compileQueryToIr,
@@ -33,8 +34,10 @@ import {
   matchesAnySpace,
   mergeStructuredIrIntoPlan,
   normalizeCrossLingualQuery,
+  normalizeHomogeneousChannels,
   normalizeLocationSync,
   type OntologySeed,
+  orientChannelScore,
   parseNaturalLanguageIntent,
   queryRelaySemanticSearch,
   reconcileTypesWithLiveOntology,
@@ -799,7 +802,7 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
     const chunk0HitId = 'bbbb2222bbbb42228222222222222222';
     const chunk1HitId = 'cccc3333cccc43338333333333333333';
     const spaces24 = Array.from(
-      { length: 14 },
+      { length: 34 },
       (_, i) => `${(i + 1).toString(16).padStart(8, '0')}111141118111111111111111`,
     );
     let callNum = 0;
@@ -2656,5 +2659,110 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
       });
     }
     expect(gqlBrk.isOpen()).toBe(false);
+  });
+
+  test('geo-db#28: homogeneous DBSF normalizes channels independently and inverts vector distance', () => {
+    expect(orientChannelScore(0.18, 'vector_distance')).toBeCloseTo(0.82, 6);
+    expect(orientChannelScore(0.52, 'vector_distance')).toBeCloseTo(0.48, 6);
+
+    const scores = normalizeHomogeneousChannels([
+      { id: 'h-top', scoreKind: 'hybrid_dbsf', rawScore: 0.08 },
+      { id: 'h-low', scoreKind: 'hybrid_dbsf', rawScore: 0.02 },
+      { id: 'b-top', scoreKind: 'bm25_raw', rawScore: 28.0 },
+      { id: 'b-low', scoreKind: 'bm25_raw', rawScore: 8.0 },
+      { id: 'v-near', scoreKind: 'vector_distance', rawScore: 0.18 },
+      { id: 'v-far', scoreKind: 'vector_distance', rawScore: 0.52 },
+    ]);
+    // Near vector hit (`d = 0.18`) strictly outranks far vector hit (`d = 0.52`).
+    expect(scores.get('v-near')!).toBeGreaterThan(scores.get('v-far')!);
+    // Hybrid top hit (`0.08`) is NOT crushed to ~0.18 by raw BM25 (`28.0`).
+    expect(scores.get('h-top')!).toBeGreaterThan(0.6);
+    expect(scores.get('h-top')!).toBeGreaterThan(scores.get('h-low')!);
+    expect(scores.get('b-top')!).toBeGreaterThan(scores.get('b-low')!);
+  });
+
+  test('geo-db#28: two-tier rank and queryRelaySemanticSearch preserve server rerankScore order', async () => {
+    const ordered = [
+      { id: 'low-rerank', rerankScore: 0.61, fallbackScore: 0.99 },
+      { id: 'high-rerank', rerankScore: 0.94, fallbackScore: 0.3 },
+      { id: 'tail-unreranked', rerankScore: undefined, fallbackScore: 0.99 },
+    ].sort(compareTwoTierRank);
+    expect(ordered.map(x => x.id)).toEqual(['high-rerank', 'low-rerank', 'tail-unreranked']);
+
+    const hits = await queryRelaySemanticSearch({
+      query: 'presidential libraries',
+      mode: 'hybrid',
+      relayOrigin: 'https://relay.example.test',
+      relayToken: 'tok',
+      fetchImpl: (async () =>
+        new Response(
+          JSON.stringify({
+            results: [
+              {
+                id: '11111111111141118111111111111111',
+                spaceId: 'aaaaaaaaaaaaaaaa4aaaaaaaaaaaaaaa',
+                name: 'Popular Distractor',
+                description: 'Rich card with high popularity but lower semantic relevance',
+                popularity: 1_000_000,
+                score: 0.08,
+                rerankScore: 0.61,
+              },
+              {
+                id: '22222222222242228222222222222222',
+                spaceId: 'aaaaaaaaaaaaaaaa4aaaaaaaaaaaaaaa',
+                name: 'Exact Semantic Answer',
+                popularity: 10,
+                score: 0.03,
+                rerankScore: 0.94,
+              },
+            ],
+          }),
+          { status: 200 },
+        )) as unknown as typeof fetch,
+    });
+    expect(hits[0]?.name).toBe('Exact Semantic Answer');
+    expect(hits[1]?.name).toBe('Popular Distractor');
+  });
+
+  test('geo-db#28: CircuitBreaker ignores HTTP 429 and AbortError and uses bounded exponential backoff', () => {
+    let now = 1_000;
+    const brk = new CircuitBreaker({
+      cooldownMs: 5_000,
+      maxCooldownMs: 30_000,
+      failureThreshold: 5,
+      now: () => now,
+    });
+
+    // Repeated 429s and AbortErrors never open the circuit.
+    for (let i = 0; i < 10; i++) {
+      brk.recordFailure({ httpStatus: 429 });
+      const abortErr = new Error('aborted');
+      abortErr.name = 'AbortError';
+      brk.recordFailure({ error: abortErr });
+    }
+    expect(brk.state).toBe('closed');
+    expect(brk.canPass()).toBe(true);
+
+    // 4 consecutive 5xx failures stay closed; 5th opens for 5s.
+    for (let i = 0; i < 4; i++) brk.recordFailure({ httpStatus: 503 });
+    expect(brk.state).toBe('closed');
+    brk.recordFailure({ httpStatus: 503 });
+    expect(brk.state).toBe('open');
+
+    // Transitions to half_open after 5s, allowing exactly 1 probe.
+    now += 5_000;
+    expect(brk.state).toBe('half_open');
+    expect(brk.canPass()).toBe(true);
+    expect(brk.canPass()).toBe(false);
+
+    // Failed probe backs off exponentially to 10s (capped at 30s).
+    brk.recordFailure({ httpStatus: 502 });
+    expect(brk.state).toBe('open');
+    now += 9_999;
+    expect(brk.state).toBe('open');
+    now += 1;
+    expect(brk.state).toBe('half_open');
+    brk.recordSuccess();
+    expect(brk.state).toBe('closed');
   });
 });

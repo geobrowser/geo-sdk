@@ -64,6 +64,8 @@ import {
   EXCLUDED_INTERNAL_TYPE_NAMES,
   isSentenceLikeHeadline,
   matchesAnySpace,
+  normalizeHomogeneousChannels,
+  type ScoreKind,
   selectCoherentComparePair,
 } from './scorer.js';
 import { selectRelevantSpaces, selectTraversalSpaces } from './space-router.js';
@@ -901,9 +903,6 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     );
   }
 
-  // Wave 2: Empty when unified `chi` hybrid handles both BM25 + Voyage-4 vectors in 1 RTT
-  const vectorPromise: Promise<RelaySemanticHit[]> = Promise.resolve([]);
-
   // Wave 3: Parameterized single-edge ISO GQL when structured location/creator/year slots exist
   const gqlPromise: Promise<RelaySemanticHit[]> = (async () => {
     if (!reconciledTypes[0] || (!intent.locationPhrase && !intent.creatorPhrase && !intent.yearRange) || !liveGraph) {
@@ -1023,7 +1022,8 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
   const earlyCreatorNeedle = intent.creatorPhrase ? canonicalTitleKey(intent.creatorPhrase) : '';
   const earlyCreatorTokens = earlyCreatorNeedle ? earlyCreatorNeedle.split(' ').filter(t => t.length >= 2) : [];
 
-  const [lexLists, vecHits] = await Promise.all([Promise.all(hybridPromises), vectorPromise]);
+  const lexLists = await Promise.all(hybridPromises);
+  const vecHits: RelaySemanticHit[] = [];
   let lexHits = lexLists.flat();
 
   // If crisp typed hybrid returned too few hits (< 5), run a fast untyped fallback
@@ -1280,20 +1280,50 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     }
   }
 
-  // DBSF normalize each wave independently
-  const toNormMap = (items: readonly RelaySemanticHit[], rawFn: (h: RelaySemanticHit, i: number) => number) => {
-    const scores = computeDbsfNormalizedScores(items.map(rawFn));
+  // DBSF normalize each homogeneous channel independently (`geo-db#28`): prevents pooling
+  // incompatible raw scales (`hybrid` ~0.03 vs `bm25` ~25.0) and converts raw vector distance to
+  // similarity (`1 - d`) before normalization.
+  const scoreKindOf = (h: RelaySemanticHit): ScoreKind => {
+    if (h.semanticMode === 'vector') {
+      return h.semanticSimilarity !== undefined ? 'vector_cosine' : 'vector_distance';
+    }
+    if (h.semanticMode === 'hybrid') return 'hybrid_dbsf';
+    if (h.semanticMode === 'typeahead') return 'typeahead';
+    if (h.semanticMode === 'exact') return 'exact';
+    return 'bm25_raw';
+  };
+  const rawScoreOf = (h: RelaySemanticHit, kind: ScoreKind): number => {
+    if (kind === 'vector_cosine') return h.semanticSimilarity ?? 0;
+    return h.score ?? h.semanticSimilarity ?? 0;
+  };
+  const lexNorm = normalizeHomogeneousChannels(
+    lexHits.map(h => {
+      const scoreKind = scoreKindOf(h);
+      return {
+        id: h.id,
+        scoreKind,
+        rawScore: rawScoreOf(h, scoreKind),
+        serverCalibrated:
+          scoreKind === 'hybrid_dbsf' && typeof h.lexicalScore === 'number' && typeof h.vectorScore === 'number',
+      };
+    }),
+  );
+  const vecNorm = normalizeHomogeneousChannels(
+    vecHits.map(h => {
+      const scoreKind = h.semanticSimilarity !== undefined ? 'vector_cosine' : 'vector_distance';
+      return { id: h.id, scoreKind, rawScore: rawScoreOf(h, scoreKind) };
+    }),
+  );
+  const gqlNorm = (() => {
+    const scores = computeDbsfNormalizedScores(gqlHits.map((_h, i) => 1 / (1 + i * 0.05)));
     const m = new Map<string, number>();
-    for (let i = 0; i < items.length; i++) {
-      const id = items[i]?.id;
+    for (let i = 0; i < gqlHits.length; i++) {
+      const id = gqlHits[i]?.id;
       const s = scores[i] ?? 0;
       if (id && s > (m.get(id) ?? -1)) m.set(id, s);
     }
     return m;
-  };
-  const lexNorm = toNormMap(lexHits, h => h.score ?? h.semanticSimilarity ?? 0);
-  const vecNorm = toNormMap(vecHits, h => h.semanticSimilarity ?? h.score ?? 0);
-  const gqlNorm = toNormMap(gqlHits, (_h, i) => 1 / (1 + i * 0.05));
+  })();
 
   const isExcludedInternal = (types?: ReadonlyArray<{ readonly id: string; readonly name?: string }>): boolean => {
     if (!types || types.length === 0) return false;

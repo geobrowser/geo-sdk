@@ -17,7 +17,7 @@
 import { isValidHexId, normalizeHexId } from '../relay/identity.js';
 import { resolveMediaUrl } from '../relay/media.js';
 import { getCachedLiveOntologyGraph } from './ontology.js';
-import { computeCalibratedStaticPrior, isSentenceLikeHeadline } from './scorer.js';
+import { compareTwoTierRank, computeCalibratedStaticPrior, isSentenceLikeHeadline } from './scorer.js';
 import { CircuitBreaker, isAbortError } from './state-machines.js';
 
 export * from './gazetteer.js';
@@ -75,11 +75,15 @@ interface RelaySearchWireHit {
   popularity?: number;
 }
 
-const MAX_VECTOR_SPACES_PER_CALL = 12;
+const MAX_VECTOR_SPACES_PER_CALL = 32;
 const MAX_VECTOR_CHUNKS = 2;
 
 const defaultSearchAuthBreaker = new CircuitBreaker({ cooldownMs: 5 * 60_000, failureThreshold: 4 });
-const defaultVectorEmbedBreaker = new CircuitBreaker({ cooldownMs: 5 * 60_000, failureThreshold: 2 });
+const defaultVectorEmbedBreaker = new CircuitBreaker({
+  cooldownMs: 5_000,
+  maxCooldownMs: 30_000,
+  failureThreshold: 5,
+});
 
 export function resetRelaySearchCircuitBreaker(): void {
   defaultSearchAuthBreaker.reset();
@@ -336,10 +340,12 @@ export async function queryRelaySemanticSearch(opts: {
         return [];
       }
       if (!res.ok) {
-        // Never trip the 5-minute global `authBreaker` on transient 5xx / 408 / 429 load errors;
+        // Never trip the global `authBreaker` on transient 5xx / 408 / 429 load errors;
         // `authBreaker` is reserved for definitive 401/402/403 auth/quota refusals above.
-        if (res.status < 500 && res.status !== 408 && res.status !== 429) {
-          authBreaker.recordFailure({ callerSignal: opts.signal });
+        if (opts.mode === 'vector' && res.status >= 500) {
+          embedBreaker.recordFailure({ callerSignal: opts.signal, httpStatus: res.status });
+        } else if (res.status < 500 && res.status !== 408 && res.status !== 429) {
+          authBreaker.recordFailure({ callerSignal: opts.signal, httpStatus: res.status });
         }
         return [];
       }
@@ -534,6 +540,9 @@ export async function queryRelaySemanticSearch(opts: {
         popularity: Math.max(base.popularity ?? 0, other.popularity ?? 0),
         score: Math.max(base.score ?? 0, other.score ?? 0),
         semanticSimilarity: Math.max(base.semanticSimilarity ?? 0, other.semanticSimilarity ?? 0),
+        ...(base.rerankScore !== undefined || other.rerankScore !== undefined
+          ? { rerankScore: Math.max(base.rerankScore ?? -Infinity, other.rerankScore ?? -Infinity) }
+          : {}),
       });
     }
   }
@@ -550,5 +559,12 @@ export async function queryRelaySemanticSearch(opts: {
     const richTiebreak = cardRichness(h) * 0.003 + 0.09 * staticPrior + headlinePenalty;
     return sim + richTiebreak;
   };
-  return [...merged.values()].sort((a, b) => mergeRankKey(b) - mergeRankKey(a)).slice(0, opts.limit ?? 36);
+  return [...merged.values()]
+    .sort((a, b) =>
+      compareTwoTierRank(
+        { rerankScore: a.rerankScore, fallbackScore: mergeRankKey(a) },
+        { rerankScore: b.rerankScore, fallbackScore: mergeRankKey(b) },
+      ),
+    )
+    .slice(0, opts.limit ?? 36);
 }
