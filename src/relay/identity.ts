@@ -33,6 +33,15 @@ export const GEO = {
   Blocks: 'beaba5cba67741a8b35377030613fc70',
   Image: 'ba4e41460010499da0a3caaa7f579d0e',
   ImageUrl: '8a743832c0944a62b6650c3cc2f9c7bc',
+  MediaContent: '61d84aec9d274e35a3b6db3cef202580',
+  ImageWidth: 'f7b33e08b76d4190aadacadaa9f561e1',
+  ImageHeight: '7f6ad0433e214257a6d48bdad36b1d84',
+  ImageFileType: '515f346fe0fb40c78ea95339787eecc1',
+  ImageFocalX: '1cbbd11a24e14667922761c61092cdf2',
+  ImageFocalY: '636fc98442f64514a46ce36a1dba7897',
+  MediaMime: 'bd88561808db47b7a28853181f018db2',
+  MediaByteSize: 'e1451913b4484ab796ce8806e27a2ef9',
+  MediaPoster: 'ff80d592be5d46148450859fee517c7d',
 } as const;
 
 const HEX32_RE = /^[0-9a-f]{32}$/;

@@ -4,6 +4,7 @@ import { createGeoClient } from '../client.js';
 import { IMAGE_URL_PROPERTY } from '../core/ids/system.js';
 import { toGrcId } from '../id-utils.js';
 import { defineGeoNetworkConfig } from '../networks.js';
+import { createR2ImageOps } from './images.js';
 
 const CID = 'ipfs://bafkreigwfjixq5cm3s4youhshorkpqh3ykpviyv76c2ei6gaalujtlqz5i' as const;
 const IMAGE_ID = '3af3e22d21694a078681516710b7ecf1';
@@ -49,6 +50,27 @@ describe('geo image and storage clients', () => {
       'http://localhost:3000/ipfs/upload-file',
       expect.objectContaining({ method: 'POST' }),
     );
+  });
+
+  it('builds bare 64-hex BLAKE3 R2 image ops without URL prefix or IPFS', () => {
+    const digest = 'a'.repeat(64);
+    const result = createR2ImageOps({
+      id: IMAGE_ID,
+      name: 'R2 image',
+      blake3: `https://f.geobrowser.io/${digest}`,
+      dimensions: { width: 1400, height: 900 },
+    });
+    const entityOp = result.ops[0] as CreateEntity;
+    const urlValue = imageUrlValue(entityOp);
+
+    expect(result.cid).toBe(digest);
+    expect(urlValue?.value.type).toBe('text');
+    if (urlValue?.value.type === 'text') {
+      expect(urlValue.value.value).toBe(digest);
+    }
+    expect(() =>
+      createR2ImageOps({ id: IMAGE_ID, blake3: 'ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi' }),
+    ).toThrow();
   });
 
   it('uses configured upload routes for storage helpers', async () => {

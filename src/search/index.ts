@@ -15,6 +15,7 @@
  */
 
 import { isValidHexId, normalizeHexId } from '../relay/identity.js';
+import { resolveMediaUrl } from '../relay/media.js';
 import { getCachedLiveOntologyGraph } from './ontology.js';
 import { computeCalibratedStaticPrior, isSentenceLikeHeadline } from './scorer.js';
 import { CircuitBreaker, isAbortError } from './state-machines.js';
@@ -193,7 +194,7 @@ export async function queryRelaySemanticSearch(opts: {
         ...(mergedSpaceIds.length > 0 ? { spaceIds: mergedSpaceIds } : {}),
         ...(mergedSpaceNames.length > 0 ? { spaceNames: mergedSpaceNames } : {}),
         description: (prev.description?.length ?? 0) >= (h.description?.length ?? 0) ? prev.description : h.description,
-        imageUrl: prev.imageUrl || h.imageUrl,
+        imageUrl: resolveMediaUrl(prev.imageUrl || h.imageUrl) ?? undefined,
         types: (prev.types?.length ?? 0) > 0 ? prev.types : h.types,
         popularity: Math.max(prev.popularity ?? 0, h.popularity ?? 0),
         vectorScore: h.vectorScore,
@@ -467,7 +468,7 @@ export async function queryRelaySemanticSearch(opts: {
           name,
           description: (h.description || '').trim() || undefined,
           facets: (h.facets || '').trim() || undefined,
-          imageUrl: (h.imageUrl || '').trim() || undefined,
+          imageUrl: resolveMediaUrl(h.imageUrl) ?? undefined,
           types,
           score: isLexicalMode && chunks.length > 1 ? normLexScore : rawScore,
           ...(typeof h.rerankScore === 'number' && Number.isFinite(h.rerankScore)
@@ -528,7 +529,7 @@ export async function queryRelaySemanticSearch(opts: {
         ...(mergedSpaceNames.length > 0 ? { spaceNames: mergedSpaceNames } : {}),
         description:
           (base.description?.length ?? 0) >= (other.description?.length ?? 0) ? base.description : other.description,
-        imageUrl: base.imageUrl || other.imageUrl,
+        imageUrl: resolveMediaUrl(base.imageUrl || other.imageUrl) ?? undefined,
         types: (base.types?.length ?? 0) > 0 ? base.types : other.types,
         popularity: Math.max(base.popularity ?? 0, other.popularity ?? 0),
         score: Math.max(base.score ?? 0, other.score ?? 0),

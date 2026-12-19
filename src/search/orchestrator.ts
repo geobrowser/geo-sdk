@@ -13,6 +13,7 @@
  */
 
 import { isValidHexId, normalizeHexId, SYS } from '../relay/identity.js';
+import { resolveMediaUrl } from '../relay/media.js';
 import {
   compileFactoidToGql,
   compileSearchIntentToGql,
@@ -1324,7 +1325,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
         name: hit.name,
         description: hit.description,
         facets: hit.facets,
-        imageUrl: hit.imageUrl,
+        imageUrl: resolveMediaUrl(hit.imageUrl) ?? undefined,
         types: (hit.types ?? []).map(t => ({ id: t.id, name: t.name ?? '' })),
         popularity: hit.popularity ?? 0,
         sources,
@@ -1373,7 +1374,9 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     if ((hit.facets?.length ?? 0) > (existing.facets?.length ?? 0)) {
       existing.facets = hit.facets;
     }
-    if (!existing.imageUrl && hit.imageUrl) existing.imageUrl = hit.imageUrl;
+    if (!existing.imageUrl && hit.imageUrl) {
+      existing.imageUrl = resolveMediaUrl(hit.imageUrl) ?? undefined;
+    }
     if (existing.types.length === 0 && (hit.types?.length ?? 0) > 0) {
       existing.types = (hit.types ?? []).map(t => ({ id: t.id, name: t.name ?? '' }));
     }
@@ -2090,7 +2093,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
       name: c.name,
       ...(c.description ? { description: c.description } : {}),
       ...(facets ? { facets } : {}),
-      ...(c.imageUrl ? { imageUrl: c.imageUrl } : {}),
+      ...(resolveMediaUrl(c.imageUrl) ? { imageUrl: resolveMediaUrl(c.imageUrl)! } : {}),
       types: c.types,
       popularity: c.popularity,
       score: c.score,

@@ -11,6 +11,7 @@
  */
 
 import { GEO, isValidHexId, normalizeHexId, ONTOLOGY_SPACE_ID, SYS } from '../relay/identity.js';
+import { resolveMediaUrl } from '../relay/media.js';
 import {
   expandLocationAdminVariants,
   foldDiacritics,
@@ -819,7 +820,7 @@ function gqlValueToRawCell(val: unknown): SearchWireRawCell {
               name: typeof (v as { name?: unknown }).name === 'string' ? (v as { name: string }).name : undefined,
               imageUrl:
                 typeof (v as { imageUrl?: unknown }).imageUrl === 'string'
-                  ? (v as { imageUrl: string }).imageUrl
+                  ? (resolveMediaUrl((v as { imageUrl: string }).imageUrl) ?? undefined)
                   : undefined,
             };
           }
@@ -837,7 +838,7 @@ function gqlValueToRawCell(val: unknown): SearchWireRawCell {
       type: 'entity',
       id,
       name: typeof obj.name === 'string' ? obj.name : undefined,
-      imageUrl: typeof obj.imageUrl === 'string' ? obj.imageUrl : undefined,
+      imageUrl: typeof obj.imageUrl === 'string' ? (resolveMediaUrl(obj.imageUrl) ?? undefined) : undefined,
     };
   }
   if (typeof val === 'number' || typeof val === 'boolean') return { type: 'scalar', value: val };

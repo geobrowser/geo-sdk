@@ -137,6 +137,13 @@ export {
   randomUuidHex,
   SYS,
 } from './src/relay/identity.js';
+export {
+  DEFAULT_MEDIA_CDN_ORIGIN,
+  extractBlake3Digest,
+  MEDIA_SPACE_ID,
+  normalizeBlake3Digest,
+  resolveMediaUrl,
+} from './src/relay/media.js';
 export type * from './src/relay/types.js';
 export {
   BASE_MAINNET_CAIP2,

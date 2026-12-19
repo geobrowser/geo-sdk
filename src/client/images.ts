@@ -10,6 +10,7 @@ import { Id } from '../id.js';
 import { assertValid, generate, toGrcId } from '../id-utils.js';
 import { type PublishImageParams, uploadImageCore } from '../ipfs-core.js';
 import { create as createEntity } from '../ops/entities.js';
+import { extractBlake3Digest, normalizeBlake3Digest } from '../relay/media.js';
 import type { CreateImageResult, PropertiesParam } from '../types.js';
 import type { GeoClientContext } from './context.js';
 import { requireFetch } from './context.js';
@@ -62,6 +63,31 @@ export async function create(context: GeoClientContext, params: CreateImageParam
   });
 }
 
+export type CreateR2ImageOpsParams = {
+  /** Bare 64-hex BLAKE3 digest, `blake3:<hex>`, `r2://<hex>`, or `https://f.geobrowser.io/<hex>`. */
+  blake3: string;
+  dimensions?: { width: number; height: number };
+  name?: string;
+  description?: string;
+  id?: Id | string;
+};
+
+/**
+ * Builds GRC-22 `Image` entity ops referencing an R2 object strictly by its bare
+ * lowercase 64-hex BLAKE3 digest (no `https://f.geobrowser.io/` prefix, no IPFS).
+ */
+export function createR2ImageOps(params: CreateR2ImageOpsParams): CreateImageResult {
+  if (params.id) assertValid(params.id, '`id` in `createR2ImageOps`');
+  const digest = normalizeBlake3Digest(params.blake3);
+  return createImageOps({
+    id: params.id,
+    name: params.name,
+    description: params.description,
+    cid: digest,
+    dimensions: params.dimensions,
+  });
+}
+
 type CreateImageOpsParams = {
   cid: string;
   dimensions?: { width: number; height: number };
@@ -78,11 +104,12 @@ function createImageOps({
   id: providedId,
 }: CreateImageOpsParams): CreateImageResult {
   const id = providedId ?? generate();
+  const storedValue = extractBlake3Digest(cid) ?? cid;
   const values: PropertiesParam = [
     {
       property: IMAGE_URL_PROPERTY,
       type: 'text',
-      value: cid,
+      value: storedValue,
     },
   ];
 

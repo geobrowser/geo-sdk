@@ -41,6 +41,13 @@ export {
   randomUuidHex,
   SYS,
 } from './identity.js';
+export {
+  DEFAULT_MEDIA_CDN_ORIGIN,
+  extractBlake3Digest,
+  MEDIA_SPACE_ID,
+  normalizeBlake3Digest,
+  resolveMediaUrl,
+} from './media.js';
 export type * from './types.js';
 export {
   BASE_MAINNET_CAIP2,

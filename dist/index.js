@@ -52,6 +52,7 @@ export { createEdit, GeoEditBuilder, GeoEntityBuilder } from './src/relay/edit-b
 export { buildEntityCardGeoql, decodeEntityCardGeoqlPages, } from './src/relay/geoql-builder.js';
 export { buildEntityGql, buildRowsGql, parseOrderSpec, parseWhereRules, } from './src/relay/gql-builder.js';
 export { blake2b, canonicalExternalId, DEFAULT_RELAY_URL, entityId, formatUuid, GEO, geoRef, isValidHexId, isValidUuidV4, normalizeHexId, ONTOLOGY_SPACE_ID, randomUuidHex, SYS, } from './src/relay/identity.js';
+export { DEFAULT_MEDIA_CDN_ORIGIN, extractBlake3Digest, MEDIA_SPACE_ID, normalizeBlake3Digest, resolveMediaUrl, } from './src/relay/media.js';
 export { BASE_MAINNET_CAIP2, BASE_MAINNET_CHAIN_ID, BASE_MAINNET_USDC, buildEip3009TypedData, createX402PaymentHandler, encodeX402PaymentSignature, parseEvmChainId, randomBytes32Hex, } from './src/relay/x402.js';
 export { GraphUrl } from './src/scheme.js';
 export { ContentIds, NetworkIds, SystemIds } from './src/system-ids.js';
