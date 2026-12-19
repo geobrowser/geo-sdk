@@ -20,6 +20,7 @@ import { getCachedLiveOntologyGraph } from './ontology.js';
 import { compareTwoTierRank, computeCalibratedStaticPrior, isSentenceLikeHeadline } from './scorer.js';
 import { CircuitBreaker, isAbortError } from './state-machines.js';
 
+export * from './ask.js';
 export * from './gazetteer.js';
 export * from './gql-compiler.js';
 export * from './lexicon.js';
