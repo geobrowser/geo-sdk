@@ -73,7 +73,7 @@ describe('askKnowledgeGraph single-RTT POST /v1/ask client (geo-db#31, #48)', ()
       if (url.endsWith('/v1/ask')) return new Response('not found', { status: 404 });
       return new Response(
         JSON.stringify({
-          hits: [{ id: 'cccccccccccccccccccccccccccccccc', name: 'Preservation Hall', score: 0.9 }],
+          results: [{ id: 'cccccccccccccccccccccccccccccccc', name: 'Preservation Hall', score: 0.9 }],
           degradedLegs: [],
         }),
         { status: 200, headers: { 'content-type': 'application/json' } },

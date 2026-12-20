@@ -224,7 +224,13 @@ export async function askKnowledgeGraph(req: AskRequest): Promise<AskResponse> {
         askBreaker.recordSuccess();
         const json = (await res.json()) as Record<string, unknown>;
         const rawHits = (
-          Array.isArray(json.entities) ? json.entities : Array.isArray(json.hits) ? json.hits : []
+          Array.isArray(json.entities)
+            ? json.entities
+            : Array.isArray(json.results)
+              ? json.results
+              : Array.isArray(json.hits)
+                ? json.hits
+                : []
         ) as RawAskHit[];
         const entities = rawHits.map(mapRawHit).filter((h): h is RelaySemanticHit => h !== null);
         const rawPlan = (json.compiledPlan ?? {}) as { ir?: unknown; gql?: unknown };
