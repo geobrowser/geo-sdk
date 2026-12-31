@@ -2919,5 +2919,75 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
     expect(jazzRes.results.slice(0, 2).map(r => r.name)).toContain('The George Benson Quartet');
     expect(jazzRes.results.slice(0, 2).map(r => r.name)).toContain('Weather Report');
     expect(jazzRes.results[0]?.imageUrl).toContain('https://f.geobrowser.io/');
+
+    // 5. End-to-end smartSearch("fashion brands"): pure Type browse sets wantsAuthoritySort = true,
+    //    runs ORDER BY score DESC across matching Spaces (skipping literal-name BM25 stuffing like
+    //    "Lucky Brand", "Ally Fashion", "The Fashion"), and ranks scored icons ("Calvin Klein", "Gucci") first.
+    const fashionSpace = '967dbb15beca4973b933973e31ba6a8c';
+    const fashionHousesSpace = '1321275d405b47109c1d0460c7ec9063';
+    const brandTypeId = 'ac345f2400934b8aa778e11d561d2a12';
+    const fGraph = buildLiveOntologyGraphFromSchema({
+      types: [{ id: brandTypeId, name: 'Fashion brand' }],
+      properties: [
+        { id: scoreProp, name: 'Score' },
+        { id: imgProp, name: 'Image' },
+      ],
+      typeRoutes: [{ typeId: brandTypeId, spaceIds: [fashionHousesSpace, fashionSpace] }],
+    });
+    let sawBrandSpaces: string[] = [];
+    const fashionRes = await smartSearch({
+      query: 'fashion brands',
+      liveGraph: fGraph,
+      relayToken: 'test-token',
+      limit: 6,
+      fetchImpl: (async (url, init) => {
+        if (String(url).includes('/v1/query')) {
+          const body = JSON.parse(String(init?.body ?? '{}')) as { spaceIds?: string[]; query?: string };
+          sawBrandSpaces = body.spaceIds ?? [];
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              rows: [
+                {
+                  entityId: '30000000000040008000000000000001',
+                  spaceId: fashionSpace,
+                  p00: 'Calvin Klein',
+                  p01: 'American fashion house founded in 1968.',
+                  p02: 'https://f.geobrowser.io/3333333333333333333333333333333333333333333333333333333333333333',
+                  p03: '89.8',
+                },
+                {
+                  entityId: '30000000000040008000000000000002',
+                  spaceId: fashionSpace,
+                  p00: 'Gucci',
+                  p01: 'Italian luxury fashion house founded in Florence in 1921.',
+                  p02: 'https://f.geobrowser.io/4444444444444444444444444444444444444444444444444444444444444444',
+                  p03: '89.6',
+                },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            results: ['Lucky Brand', 'Ally Fashion', 'The Fashion', 'I.C.U (Clothing Brand)'].map((nm, idx) => ({
+              id: `4000000000004000800000000000000${idx + 1}`,
+              spaceId: fashionHousesSpace,
+              name: nm,
+              description: `${nm} — international clothes & fashion brand.`,
+              typeIds: [brandTypeId],
+              typeNames: ['Fashion brand'],
+              popularity: 0,
+              score: 0.036 - idx * 0.001,
+            })),
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }) as typeof fetch,
+    });
+    expect(sawBrandSpaces).toContain(fashionSpace);
+    expect(sawBrandSpaces).toContain(fashionHousesSpace);
+    expect(fashionRes.results.slice(0, 2).map(r => r.name)).toEqual(['Calvin Klein', 'Gucci']);
   });
 });

@@ -877,6 +877,15 @@ export function parseNaturalLanguageIntent(rawQuery: string, ontology: DynamicOn
         ? 'structured_graph'
         : 'semantic_discovery';
 
+  const isPureTypeBrowse =
+    matchedTypes.length > 0 &&
+    qualifierTokens.length === 0 &&
+    !locationPhrase &&
+    !creatorPhrase &&
+    !yearRange &&
+    !similaritySeed &&
+    (rawWords.length >= 2 || /\bs$/i.test(trimmed));
+
   return {
     rawQuery: trimmed,
     matchedTypes,
@@ -890,9 +899,10 @@ export function parseNaturalLanguageIntent(rawQuery: string, ontology: DynamicOn
     sortIntent,
     qualifierTokens,
     qualifierPhrase,
-    wantsAuthoritySort: wantsAuthoritySort || Boolean(matchedTypes.length > 0 && (locationPhrase || creatorPhrase)),
+    wantsAuthoritySort:
+      wantsAuthoritySort || isPureTypeBrowse || Boolean(matchedTypes.length > 0 && (locationPhrase || creatorPhrase)),
     isNaturalLanguage,
-    executionPlan,
+    executionPlan: isPureTypeBrowse ? 'structured_graph' : executionPlan,
     coreSearchQuery,
   };
 }

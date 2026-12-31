@@ -923,6 +923,16 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
         })
       : [];
   const hasQualifierGql = qualifierPropsForGql.length > 0;
+  const isPureTypeBrowseGql = Boolean(
+    reconciledTypes[0] &&
+      intent.wantsAuthoritySort &&
+      !intent.locationPhrase &&
+      !intent.creatorPhrase &&
+      !intent.yearRange &&
+      !intent.similaritySeed &&
+      intent.qualifierTokens.length === 0,
+  );
+  const needsGqlImage = hasQualifierGql || isPureTypeBrowseGql;
   const gqlNormalizedScores = new Map<string, number>();
   const gqlQualifierHitIds = new Set<string>();
   const imagePropId = lookupOntologyPropertyId(liveGraph, 'image') ?? '3014f454aedc410aa116f29fa6da6eeb';
@@ -930,7 +940,11 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
   const gqlPromise: Promise<RelaySemanticHit[]> = (async () => {
     if (
       !reconciledTypes[0] ||
-      (!intent.locationPhrase && !intent.creatorPhrase && !intent.yearRange && !hasQualifierGql) ||
+      (!intent.locationPhrase &&
+        !intent.creatorPhrase &&
+        !intent.yearRange &&
+        !hasQualifierGql &&
+        !isPureTypeBrowseGql) ||
       !liveGraph
     ) {
       return [];
@@ -951,7 +965,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
         SYS.Name,
         SYS.Description,
         ...(intent.yearRange ? [pubDateProp, yearProp] : []),
-        ...(hasQualifierGql ? [imagePropId] : []),
+        ...(needsGqlImage ? [imagePropId] : []),
       ].filter((x): x is string => Boolean(x)),
       creatorProps,
       qualifierProps: qualifierPropsForGql,
@@ -970,8 +984,16 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
         : targetType.primarySpaceIds.length > 0
           ? targetType.primarySpaceIds.slice(0, 1)
           : routedTypeSpaces.slice(0, 1);
-    const gqlSpaces =
-      isPureTemporalScan || hasQualifierGql
+    const typeBrowseSpaces = [
+      ...new Set([
+        ...spaceRoute.spaceIds,
+        ...targetType.primarySpaceIds,
+        ...routedTypeSpaces,
+      ]),
+    ].slice(0, 4);
+    const gqlSpaces = isPureTypeBrowseGql
+      ? [...new Set(isScoped ? explicitSpaces : typeBrowseSpaces)]
+      : isPureTemporalScan || hasQualifierGql
         ? [...new Set(isScoped ? explicitSpaces : primaryOwnerSpaces)]
         : selectTraversalSpaces({
             initialSpaces: isScoped
@@ -1085,7 +1107,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
   let gqlHits: RelaySemanticHit[] = [];
   const ranGql = Boolean(
     reconciledTypes[0] &&
-      (intent.locationPhrase || intent.creatorPhrase || intent.yearRange || hasQualifierGql) &&
+      (intent.locationPhrase || intent.creatorPhrase || intent.yearRange || hasQualifierGql || isPureTypeBrowseGql) &&
       liveGraph,
   );
   if (ranGql) {
@@ -1111,10 +1133,12 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
       seenVerified.add(h.id);
       if (seenVerified.size >= Math.min(5, limit)) break;
     }
-    // Always await qualifier-edge GQL (`"jazz bands"`, `"sci-fi movies"`, `"italian restaurants"`):
-    // BM25 title hits often contain the qualifier word literally with zero photos or graph edges.
+    // Always await qualifier-edge GQL (`"jazz bands"`) and pure Type browse GQL (`"fashion brands"`,
+    // `"video games"`): BM25 title hits often contain the type/qualifier words literally
+    // (`"Lucky Brand"`, `"Ally Fashion"`, `"Original Dixieland Jazz Band"`) with lower authority.
     if (
       !hasQualifierGql &&
+      !isPureTypeBrowseGql &&
       seenVerified.size >= Math.min(5, limit) &&
       intent.sortIntent !== 'newest' &&
       !earlyCreatorNeedle
@@ -1620,9 +1644,11 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
             ? -0.22
             : 0
         : 0;
-    const titleOverlap = tokenOverlapRatio(queryTokens, cand.name);
+    const titleOverlap =
+      isPureTypeBrowseGql && gqlHits.length > 0 ? 0 : tokenOverlapRatio(queryTokens, cand.name);
     const fullContext = [cand.facets ?? '', cand.description ?? ''].filter(Boolean).join(' ');
-    const descOverlap = tokenOverlapRatio(queryTokens, fullContext);
+    const descOverlap =
+      isPureTypeBrowseGql && gqlHits.length > 0 ? 0 : tokenOverlapRatio(queryTokens, fullContext);
     const fullHay = foldDiacritics(`${cand.name} ${fullContext}`).toLowerCase();
 
     // Qualifier token alignment (`"Korean barbecue"`, `"tacos"`, `"brutalist"`, `"cozy"`, or
@@ -1729,13 +1755,18 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
 
     // Multi-wave convex fusion + server-side cross-encoder rerank score
     const baseRetrieval =
-      rerankPlan === 'entity_lookup'
-        ? 0.62 * Math.max(cand.lexScore, cand.vecScore) + 0.55 * cand.gqlScore
-        : 0.46 * cand.lexScore +
-          0.44 * cand.vecScore +
+      isPureTypeBrowseGql && gqlHits.length > 0
+        ? (cand.sources.has('gql') ? 0.65 : 0) +
           0.55 * cand.gqlScore +
-          0.44 * cand.rerankScore +
-          (cand.sources.size >= 2 ? 0.14 : 0);
+          0.25 * (cand.normalizedScore !== undefined ? cand.normalizedScore / 100 : 0) +
+          0.12 * cand.vecScore
+        : rerankPlan === 'entity_lookup'
+          ? 0.62 * Math.max(cand.lexScore, cand.vecScore) + 0.55 * cand.gqlScore
+          : 0.46 * cand.lexScore +
+            0.44 * cand.vecScore +
+            0.55 * cand.gqlScore +
+            0.44 * cand.rerankScore +
+            (cand.sources.size >= 2 ? 0.14 : 0);
 
     // Strict Type alignment (Ontology subtype closure, with cafe-cue guard on Restaurant fallback)
     let typeBonus = 0;
@@ -1999,9 +2030,14 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
           ? [...strongLocFull, ...tierFull.filter(c => !c.matchesStrongLocation)]
           : tierFull;
       // Within full-constraint matches, prefer graph-verified qualifier edges (`Genre = Jazz`)
-      // ahead of literal-title-only hits, and qualifier-aligned candidates ahead of generic hits.
+      // or pure Type browse GQL (`ORDER BY score DESC` for `"fashion brands"`, `"video games"`)
+      // ahead of literal-title-only BM25 hits (`"Lucky Brand"`, `"Original Dixieland Jazz Band"`).
       const tierGraphQual =
-        hasQualifierGql && gqlQualifierHitIds.size > 0 ? baseFull.filter(c => c.matchedGraphQualifier) : [];
+        hasQualifierGql && gqlQualifierHitIds.size > 0
+          ? baseFull.filter(c => c.matchedGraphQualifier)
+          : isPureTypeBrowseGql && gqlHits.length > 0
+            ? baseFull.filter(c => c.sources.has('gql'))
+            : [];
       const tierQualified =
         tierGraphQual.length > 0
           ? tierGraphQual
