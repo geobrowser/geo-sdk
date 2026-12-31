@@ -481,6 +481,8 @@ export function matchesAnySpace(
 
 export function computeCalibratedStaticPrior(opts: {
   readonly authorityViews: number;
+  /** Optional universal normalized `score` (0–100) from canonical property `92a61116…`. */
+  readonly normalizedScore?: number;
   /** Number of curated Spaces that hold/touch this entity (cross-graph reach signal). */
   readonly spaceCount?: number;
   readonly description?: string;
@@ -522,7 +524,11 @@ export function computeCalibratedStaticPrior(opts: {
 
   const views = Number.isFinite(opts.authorityViews) && opts.authorityViews > 0 ? opts.authorityViews : 0;
   const logSat = Math.min(1, Math.log10(views + 1) / 7.5);
-  const calibratedViews = authorityDampFactor * logSat;
+  const normScore =
+    typeof opts.normalizedScore === 'number' && Number.isFinite(opts.normalizedScore) && opts.normalizedScore > 0
+      ? Math.min(1, opts.normalizedScore / 100)
+      : 0;
+  const calibratedViews = authorityDampFactor * Math.max(logSat, normScore);
   const baseAuthority = spaceReach > 0 ? Math.max(calibratedViews, 0.72 * spaceReach) : calibratedViews;
   const combinedAuthority =
     spaceReach > 0 ? Math.min(1, baseAuthority + 0.16 * spaceReach * (1 - baseAuthority)) : calibratedViews;

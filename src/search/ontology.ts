@@ -384,6 +384,93 @@ export function resolveCreatorEdgeIds(opts: {
   return [...new Set(candidates.filter((x): x is string => Boolean(x)))];
 }
 
+const GENERIC_QUALIFIER_PROP_NAMES = [
+  'genre',
+  'genres',
+  'cuisine',
+  'cuisines',
+  'art movement',
+  'movement',
+  'architectural style',
+  'style',
+  'sport',
+  'discipline',
+  'category',
+  'medium',
+  'material',
+  'era',
+  'period',
+  'fashion era',
+  'best for',
+  'best season',
+  'price tier',
+] as const;
+
+/**
+ * Purely schema-driven resolver for classification/qualifier entity-relation properties
+ * (`Genre`, `Cuisine`, `Architectural style`, `Art movement`, `Sport`, `Fashion era`, etc.)
+ * applicable to `targetType` when turning `<qualifier> <type>` queries (`"jazz bands"`,
+ * `"sci-fi movies"`, `"italian restaurants"`, `"gothic cathedrals"`) into 1-RTT GQL joins.
+ * Zero hardcoded entity values, genres, cuisines, or Space IDs.
+ */
+export function resolveQualifierEdgeIds(opts: {
+  readonly targetType?: IndexedOntologyType | null;
+  readonly ontology: DynamicOntologyIndex;
+  readonly liveGraph?: LiveOntologyGraph | null;
+}): string[] {
+  const P = opts.ontology.propIds;
+  const typeName = (opts.targetType?.name || '').toLowerCase();
+  const candidates: Array<string | null> = [];
+
+  if (/music|band|group|musician|singer|artist|album|song|record/.test(typeName)) {
+    candidates.push(P.genre, P.genres);
+  } else if (/film|movie|tv|series|show|book|novel|game|work|podcast|comic|anime/.test(typeName)) {
+    candidates.push(P.genre, P.genres);
+  } else if (/restaurant|cafe|bar|bakery|dining|dish|recipe|food|eatery|bistro/.test(typeName)) {
+    candidates.push(P.cuisine, P.bestFor, P.priceTier);
+  } else if (/building|landmark|church|cathedral|architecture|monument|bridge|museum/.test(typeName)) {
+    candidates.push(P.architecturalStyle, P.artMovement);
+  } else if (/artwork|painting|sculpture|visual|fashion|garment|design/.test(typeName)) {
+    candidates.push(P.artMovement, P.architecturalStyle);
+  } else if (/sport|team|athlete|league|match|tournament/.test(typeName)) {
+    candidates.push(P.sport);
+  } else {
+    candidates.push(
+      P.genre,
+      P.genres,
+      P.cuisine,
+      P.artMovement,
+      P.architecturalStyle,
+      P.sport,
+      P.bestFor,
+      P.bestSeason,
+    );
+  }
+
+  // Also pull any matching classification properties discovered dynamically in the live Ontology DAG.
+  if (opts.liveGraph) {
+    const dynamic = lookupOntologyPropertyId(opts.liveGraph, ...GENERIC_QUALIFIER_PROP_NAMES);
+    if (dynamic && candidates.length === 0) candidates.push(dynamic);
+    for (const nm of GENERIC_QUALIFIER_PROP_NAMES) {
+      const pid = opts.liveGraph.propIdByNameLower.get(nm);
+      if (!pid) continue;
+      if (
+        (/music|band|group|musician|album|song|film|movie|book|novel|game/.test(typeName) &&
+          (nm === 'genre' || nm === 'genres')) ||
+        (/restaurant|cafe|bar|dining|recipe|food/.test(typeName) && nm.startsWith('cuisine')) ||
+        (/building|architecture|church|cathedral/.test(typeName) && nm.includes('style')) ||
+        (/artwork|painting|sculpture/.test(typeName) && nm.includes('movement')) ||
+        (/fashion|garment/.test(typeName) && (nm.includes('era') || nm.includes('style'))) ||
+        (/sport|team|athlete/.test(typeName) && nm === 'sport')
+      ) {
+        candidates.push(pid);
+      }
+    }
+  }
+
+  return [...new Set(candidates.filter((x): x is string => Boolean(x)))].slice(0, 3);
+}
+
 // ─── Unified Live Ontology Taxonomy & Property DAG (`Ontology` Space `666b6cf3...`) ───
 
 export const LIVE_ONTOLOGY_SPACE_ID = ONTOLOGY_SPACE_ID;

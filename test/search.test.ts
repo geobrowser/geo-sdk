@@ -45,6 +45,7 @@ import {
   rerankCandidatesWithVoyage,
   resetRelaySearchCircuitBreaker,
   resolveCreatorEdgeIds,
+  resolveQualifierEdgeIds,
   resolveOntologySortalRoot,
   SearchCancellationTree,
   SearchPipelineTracker,
@@ -2764,5 +2765,159 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
     expect(brk.state).toBe('half_open');
     brk.recordSuccess();
     expect(brk.state).toBe('closed');
+  });
+
+  test('generalized qualifier-to-relation GQL resolver, exact .pv seek, normalizedScore prior, and smartSearch("jazz bands")', async () => {
+    const musicSpace = '95899f442ca3487c8596416d9168964d';
+    const diningSpace = '188e877b939f4e0aa7b3575ff8e7235d';
+    const archSpace = '78670f3ca0b342aaa2fb635c5ebf109b';
+    const bandTypeId = '11287908531d48c7a4d4658b2de79fe0';
+    const restTypeId = 'a47ac08772a546bc90fbe4711612b062';
+    const bldgTypeId = '6813264e3e3343a99a9e1a3030647842';
+    const genreProp = 'ba68c1f21c2d485f9f0fa673b8e7ecaf';
+    const cuisineProp = '50f5023e6d1c4287a4e42c3c835398c5';
+    const styleProp = '7b62606704e94b83b647d1df14f66294';
+    const scoreProp = '92a611162f9545d7992386ec68de356b';
+    const imgProp = '3014f454aedc410aa116f29fa6da6eeb';
+
+    const graph = buildLiveOntologyGraphFromSchema({
+      types: [
+        { id: bandTypeId, name: 'Musical group' },
+        { id: restTypeId, name: 'Restaurant' },
+        { id: bldgTypeId, name: 'Building' },
+      ],
+      properties: [
+        { id: genreProp, name: 'Genre' },
+        { id: cuisineProp, name: 'Cuisine' },
+        { id: styleProp, name: 'Architectural style' },
+        { id: scoreProp, name: 'Score' },
+        { id: imgProp, name: 'Image' },
+      ],
+      typeRoutes: [
+        { typeId: bandTypeId, spaceIds: [musicSpace] },
+        { typeId: restTypeId, spaceIds: [diningSpace] },
+        { typeId: bldgTypeId, spaceIds: [archSpace] },
+      ],
+    });
+    const ontology = buildOntologyIndexFromLiveGraph(graph);
+
+    // 1. Schema-driven qualifier edge resolution works across domains with zero hardcoded entity values.
+    expect(resolveQualifierEdgeIds({ targetType: ontology.typesById.get(bandTypeId)!, ontology, liveGraph: graph })).toEqual([
+      genreProp,
+    ]);
+    expect(resolveQualifierEdgeIds({ targetType: ontology.typesById.get(restTypeId)!, ontology, liveGraph: graph })).toContain(
+      cuisineProp,
+    );
+    expect(resolveQualifierEdgeIds({ targetType: ontology.typesById.get(bldgTypeId)!, ontology, liveGraph: graph })).toContain(
+      styleProp,
+    );
+
+    // 2. GQL compiler supports 1- and 2-word qualifiers and emits fast exact `.pv` seek leg FIRST.
+    const hipHopIntent = parseNaturalLanguageIntent('art deco buildings', ontology);
+    const artDecoPlans = compileSearchIntentToGql({
+      intent: hipHopIntent,
+      ontology,
+      targetType: ontology.typesById.get(bldgTypeId)!,
+      projectedProps: [SYS.Name, SYS.Description, imgProp],
+      qualifierProps: [styleProp],
+      liveGraph: graph,
+    });
+    expect(artDecoPlans.length).toBeGreaterThanOrEqual(2);
+    expect(artDecoPlans[0]?.query).toContain(`q.\`${SYS.Name}\` = $p0`);
+    expect(artDecoPlans[0]?.params.p0).toBe('Art Deco');
+    expect(artDecoPlans[1]?.query).toContain('CONTAINS');
+
+    // 3. Universal 0–100 `normalizedScore` is scaled linearly (not treated as 85 Wikipedia views!).
+    const scorePrior = computeCalibratedStaticPrior({
+      authorityViews: 84.8,
+      normalizedScore: 84.8,
+      description: 'American jazz fusion band formed in 1970.',
+      imageUrl: 'https://f.geobrowser.io/d2d5f9ba444bd9bb30b93773ef0f91b549bd3a2ad9a67fa4c30f2a310c9f9c64',
+      types: [{ id: bandTypeId, name: 'Musical group' }],
+      matchedGraphEdge: true,
+    });
+    const viewsOnlyPrior = computeCalibratedStaticPrior({
+      authorityViews: 84.8,
+      description: 'American jazz fusion band formed in 1970.',
+      imageUrl: 'https://f.geobrowser.io/d2d5f9ba444bd9bb30b93773ef0f91b549bd3a2ad9a67fa4c30f2a310c9f9c64',
+      types: [{ id: bandTypeId, name: 'Musical group' }],
+      matchedGraphEdge: true,
+    });
+    expect(scorePrior.staticPrior).toBeGreaterThan(viewsOnlyPrior.staticPrior + 0.3);
+
+    // 4. End-to-end smartSearch("jazz bands"): awaits qualifier GQL even when BM25 returns 5+
+    //    photo-less literal-title matches ("Original Dixieland Jazz Band", "Jazz Sabbath", etc.)
+    //    and ranks photographed Genre=Jazz graph matches ("Weather Report", "The George Benson Quartet") first.
+    let sawQualifierGql = false;
+    const jazzRes = await smartSearch({
+      query: 'jazz bands',
+      liveGraph: graph,
+      relayToken: 'test-token',
+      limit: 6,
+      fetchImpl: (async (url, init) => {
+        const u = String(url);
+        if (u.includes('/v1/query')) {
+          const body = JSON.parse(String(init?.body ?? '{}')) as { query?: string; params?: Record<string, unknown> };
+          if (body.query?.includes(genreProp) && body.params?.p0 === 'Jazz') {
+            sawQualifierGql = true;
+            return new Response(
+              JSON.stringify({
+                ok: true,
+                rows: [
+                  {
+                    entityId: '10000000000040008000000000000001',
+                    spaceId: musicSpace,
+                    p00: 'Weather Report',
+                    p01: 'American jazz fusion band formed in 1970 by Joe Zawinul and Wayne Shorter.',
+                    p02: 'https://f.geobrowser.io/1111111111111111111111111111111111111111111111111111111111111111',
+                    p03: '81.2',
+                  },
+                  {
+                    entityId: '10000000000040008000000000000002',
+                    spaceId: musicSpace,
+                    p00: 'The George Benson Quartet',
+                    p01: 'Jazz quartet led by guitarist and vocalist George Benson.',
+                    p02: 'https://f.geobrowser.io/2222222222222222222222222222222222222222222222222222222222222222',
+                    p03: '82.8',
+                  },
+                ],
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            );
+          }
+          return new Response(JSON.stringify({ ok: true, rows: [] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        // BM25/hybrid returns 5 photo-less literal-title hits (the exact failure mode from prod!)
+        return new Response(
+          JSON.stringify({
+            results: [
+              'Original Dixieland Jazz Band',
+              'Preservation Hall Jazz Band',
+              'Sant Andreu Jazz Band',
+              'Jazz Sabbath',
+              'Jazz Is Dead',
+            ].map((nm, idx) => ({
+              id: `2000000000004000800000000000000${idx + 1}`,
+              spaceId: musicSpace,
+              name: nm,
+              description: 'jazz band',
+              typeIds: [bandTypeId],
+              typeNames: ['Musical group'],
+              popularity: 0,
+              score: 0.035 - idx * 0.001,
+            })),
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }) as typeof fetch,
+    });
+    expect(sawQualifierGql).toBe(true);
+    expect(jazzRes.waves.gqlHits).toBeGreaterThanOrEqual(2);
+    expect(jazzRes.results.slice(0, 2).map(r => r.name)).toContain('The George Benson Quartet');
+    expect(jazzRes.results.slice(0, 2).map(r => r.name)).toContain('Weather Report');
+    expect(jazzRes.results[0]?.imageUrl).toContain('https://f.geobrowser.io/');
   });
 });

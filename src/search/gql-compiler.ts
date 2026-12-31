@@ -552,24 +552,43 @@ export function compileSearchIntentToGql(opts: {
   }
 
   const qualEdges = [...new Set((opts.qualifierProps ?? []).map(escapeIdent).filter(Boolean))].slice(0, 2);
-  if (qualEdges.length > 0 && intent.qualifierTokens.length === 1) {
-    const qualTerm = intent.qualifierTokens[0]!.trim();
-    if (qualTerm.length >= 3) {
+  if (qualEdges.length > 0 && intent.qualifierTokens.length >= 1 && intent.qualifierTokens.length <= 2) {
+    const qualPhrase = intent.qualifierTokens
+      .map(t => t.trim())
+      .filter(Boolean)
+      .join(' ');
+    if (qualPhrase.length >= 3) {
       const edgeSpec =
         opts.useMultiPropEdge && qualEdges.length >= 2
           ? qualEdges.map(qp => `\`${qp}\``).join('|')
           : `\`${qualEdges[0]!}\``;
-      return [
+      const titleQual = titleCaseName(qualPhrase);
+      const qualPlans: CompiledGqlSearchPlan[] = [];
+      if (canUseExactPvSeek(titleQual)) {
+        qualPlans.push(
+          buildPlan({
+            kind: 'typed_filter',
+            matchClause: `MATCH (n:\`${typeHex}\`)-[:${edgeSpec}]->(q)`,
+            useDistinct: true,
+            matchedEdge: true,
+            addEdgePredicates: (bind, preds) => {
+              preds.push(`q.\`${nameProp}\` = ${bind(titleQual)}`);
+            },
+          }),
+        );
+      }
+      qualPlans.push(
         buildPlan({
           kind: 'typed_filter',
           matchClause: `MATCH (n:\`${typeHex}\`)-[:${edgeSpec}]->(q)`,
           useDistinct: true,
           matchedEdge: true,
           addEdgePredicates: (bind, preds) => {
-            preds.push(`toLower(q.\`${nameProp}\`) CONTAINS toLower(${bind(qualTerm)})`);
+            preds.push(`toLower(q.\`${nameProp}\`) CONTAINS toLower(${bind(qualPhrase)})`);
           },
         }),
-      ];
+      );
+      return qualPlans;
     }
   }
 

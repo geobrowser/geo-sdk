@@ -45,6 +45,7 @@ import {
   type OntologySeedType,
   reconcileTypesWithLiveOntology,
   resolveCreatorEdgeIds,
+  resolveQualifierEdgeIds,
   warmLiveOntologyGraph,
 } from './ontology.js';
 import {
@@ -403,6 +404,7 @@ interface CandidateAccumulator {
   imageUrl?: string;
   types: Array<{ id: string; name: string }>;
   popularity: number;
+  normalizedScore?: number;
   sources: Set<'lexical' | 'vector' | 'gql'>;
   lexScore: number;
   vecScore: number;
@@ -413,6 +415,7 @@ interface CandidateAccumulator {
   matchesStrongLocation: boolean;
   matchesCreator: boolean;
   matchesQualifier: boolean;
+  matchedGraphQualifier: boolean;
   hasSportConflict: boolean;
   isSeedSelf: boolean;
   yearStatus: 'match' | 'mismatch' | 'unknown';
@@ -904,9 +907,32 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     );
   }
 
-  // Wave 3: Parameterized single-edge ISO GQL when structured location/creator/year slots exist
+  // Wave 3: Parameterized single-edge ISO GQL when structured location/creator/year/qualifier slots exist
+  const qualifierPropsForGql =
+    reconciledTypes[0] &&
+    !intent.locationPhrase &&
+    !intent.creatorPhrase &&
+    !intent.similaritySeed &&
+    intent.qualifierTokens.length >= 1 &&
+    intent.qualifierTokens.length <= 2 &&
+    liveGraph
+      ? resolveQualifierEdgeIds({
+          targetType: reconciledTypes[0],
+          ontology,
+          liveGraph,
+        })
+      : [];
+  const hasQualifierGql = qualifierPropsForGql.length > 0;
+  const gqlNormalizedScores = new Map<string, number>();
+  const gqlQualifierHitIds = new Set<string>();
+  const imagePropId = lookupOntologyPropertyId(liveGraph, 'image') ?? '3014f454aedc410aa116f29fa6da6eeb';
+
   const gqlPromise: Promise<RelaySemanticHit[]> = (async () => {
-    if (!reconciledTypes[0] || (!intent.locationPhrase && !intent.creatorPhrase && !intent.yearRange) || !liveGraph) {
+    if (
+      !reconciledTypes[0] ||
+      (!intent.locationPhrase && !intent.creatorPhrase && !intent.yearRange && !hasQualifierGql) ||
+      !liveGraph
+    ) {
       return [];
     }
     const targetType = reconciledTypes[0];
@@ -921,10 +947,14 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
       intent,
       ontology,
       targetType,
-      projectedProps: [SYS.Name, SYS.Description, ...(intent.yearRange ? [pubDateProp, yearProp] : [])].filter(
-        (x): x is string => Boolean(x),
-      ),
+      projectedProps: [
+        SYS.Name,
+        SYS.Description,
+        ...(intent.yearRange ? [pubDateProp, yearProp] : []),
+        ...(hasQualifierGql ? [imagePropId] : []),
+      ].filter((x): x is string => Boolean(x)),
       creatorProps,
+      qualifierProps: qualifierPropsForGql,
       liveGraph,
       limit: Math.max(24, limit * 2),
     });
@@ -940,18 +970,19 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
         : targetType.primarySpaceIds.length > 0
           ? targetType.primarySpaceIds.slice(0, 1)
           : routedTypeSpaces.slice(0, 1);
-    const gqlSpaces = isPureTemporalScan
-      ? [...new Set(isScoped ? explicitSpaces : primaryOwnerSpaces)]
-      : selectTraversalSpaces({
-          initialSpaces: isScoped
-            ? explicitSpaces
-            : spaceRoute.spaceIds.length > 0
-              ? spaceRoute.spaceIds
-              : routedTypeSpaces,
-          intent,
-          liveGraph,
-          maxSpaces: 10,
-        });
+    const gqlSpaces =
+      isPureTemporalScan || hasQualifierGql
+        ? [...new Set(isScoped ? explicitSpaces : primaryOwnerSpaces)]
+        : selectTraversalSpaces({
+            initialSpaces: isScoped
+              ? explicitSpaces
+              : spaceRoute.spaceIds.length > 0
+                ? spaceRoute.spaceIds
+                : routedTypeSpaces,
+            intent,
+            liveGraph,
+            maxSpaces: 10,
+          });
     if (gqlSpaces.length === 0) return [];
 
     const readCellText = (cell: SearchWireRawCell | undefined): string => {
@@ -981,27 +1012,39 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
         });
         if (!rows) return [] as RelaySemanticHit[];
         const authPropId = plan.targetType.authorityPropId;
+        const authIsNormalizedScore = Boolean(
+          authPropId && ontology.propIds.score && normalizeHexId(authPropId) === normalizeHexId(ontology.propIds.score),
+        );
         return rows
           .map((r): RelaySemanticHit | null => {
             const name = readCellText(r.cells[SYS.Name]);
             if (!name) return null;
             const description = readCellText(r.cells[SYS.Description]) || undefined;
+            const rawImage = readCellText(r.cells[imagePropId]);
+            const imageUrl = rawImage ? (resolveMediaUrl(rawImage) ?? undefined) : undefined;
             const rawDate =
               (pubDateProp ? readCellText(r.cells[pubDateProp]) : '') ||
               (yearProp ? readCellText(r.cells[yearProp]) : '');
             const yrMatch = /\b((?:1\d|20)\d{2})\b/.exec(rawDate);
             const facets = yrMatch?.[1] ? `Year: ${yrMatch[1]}` : undefined;
             const rawPop = authPropId ? Number(readCellText(r.cells[authPropId])) : 0;
-            const popularity = Number.isFinite(rawPop) && rawPop > 0 ? rawPop : 0;
+            const validPop = Number.isFinite(rawPop) && rawPop > 0 ? rawPop : 0;
+            if (authIsNormalizedScore && validPop > 0 && validPop <= 100) {
+              gqlNormalizedScores.set(r.entityId, Math.max(gqlNormalizedScores.get(r.entityId) ?? 0, validPop));
+            }
+            if (hasQualifierGql && plan.kind === 'typed_filter') {
+              gqlQualifierHitIds.add(r.entityId);
+            }
             return {
               id: r.entityId,
               space: r.sourceSpace,
               spaceIds: r.sourceSpace ? [r.sourceSpace] : undefined,
               name,
               description,
+              ...(imageUrl ? { imageUrl } : {}),
               ...(facets ? { facets } : {}),
               types: [{ id: targetType.id, name: targetType.name }],
-              popularity,
+              popularity: validPop,
               score: planIdx === 0 ? 1.0 : 0.72,
             };
           })
@@ -1041,7 +1084,9 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
 
   let gqlHits: RelaySemanticHit[] = [];
   const ranGql = Boolean(
-    reconciledTypes[0] && (intent.locationPhrase || intent.creatorPhrase || intent.yearRange) && liveGraph,
+    reconciledTypes[0] &&
+      (intent.locationPhrase || intent.creatorPhrase || intent.yearRange || hasQualifierGql) &&
+      liveGraph,
   );
   if (ranGql) {
     const seenVerified = new Set<string>();
@@ -1066,7 +1111,14 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
       seenVerified.add(h.id);
       if (seenVerified.size >= Math.min(5, limit)) break;
     }
-    if (seenVerified.size >= Math.min(5, limit) && intent.sortIntent !== 'newest' && !earlyCreatorNeedle) {
+    // Always await qualifier-edge GQL (`"jazz bands"`, `"sci-fi movies"`, `"italian restaurants"`):
+    // BM25 title hits often contain the qualifier word literally with zero photos or graph edges.
+    if (
+      !hasQualifierGql &&
+      seenVerified.size >= Math.min(5, limit) &&
+      intent.sortIntent !== 'newest' &&
+      !earlyCreatorNeedle
+    ) {
       cancel.completeWaves();
     } else {
       const elapsed = Math.round(performance.now() - t0);
@@ -1359,6 +1411,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
         imageUrl: resolveMediaUrl(hit.imageUrl) ?? undefined,
         types: (hit.types ?? []).map(t => ({ id: t.id, name: t.name ?? '' })),
         popularity: hit.popularity ?? 0,
+        normalizedScore: gqlNormalizedScores.get(hit.id),
         sources,
         lexScore: source === 'lexical' && !isHybridVecOnly ? normScore : 0,
         vecScore: source === 'vector' || isHybridBoth || isHybridVecOnly ? normScore : 0,
@@ -1369,6 +1422,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
         matchesStrongLocation: false,
         matchesCreator: false,
         matchesQualifier: false,
+        matchedGraphQualifier: gqlQualifierHitIds.has(hit.id),
         hasSportConflict: false,
         isSeedSelf: false,
         yearStatus: 'unknown',
@@ -1412,6 +1466,13 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
       existing.types = (hit.types ?? []).map(t => ({ id: t.id, name: t.name ?? '' }));
     }
     existing.popularity = Math.max(existing.popularity, hit.popularity ?? 0);
+    const gqlNormSc = gqlNormalizedScores.get(hit.id);
+    if (gqlNormSc !== undefined) {
+      existing.normalizedScore = Math.max(existing.normalizedScore ?? 0, gqlNormSc);
+    }
+    if (gqlQualifierHitIds.has(hit.id)) {
+      existing.matchedGraphQualifier = true;
+    }
   };
 
   for (const h of lexHits) absorb(h, 'lexical', lexNorm.get(h.id) ?? 0);
@@ -1564,7 +1625,8 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     const descOverlap = tokenOverlapRatio(queryTokens, fullContext);
     const fullHay = foldDiacritics(`${cand.name} ${fullContext}`).toLowerCase();
 
-    // Qualifier token alignment (`"Korean barbecue"`, `"tacos"`, `"brutalist"`, `"cozy"`)
+    // Qualifier token alignment (`"Korean barbecue"`, `"tacos"`, `"brutalist"`, `"cozy"`, or
+    // verified 1-RTT graph qualifier edge like `Genre = Jazz` for `"jazz bands"`).
     let qualifierOverlap = 0;
     if (qualifierExpanded.length > 0) {
       let qMatched = 0;
@@ -1572,6 +1634,9 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
         if (variants.some(v => v.length >= 2 && fullHay.includes(v))) qMatched++;
       }
       qualifierOverlap = qMatched / qualifierExpanded.length;
+      if (cand.matchedGraphQualifier) {
+        qualifierOverlap = 1.0;
+      }
       cand.matchesQualifier = qualifierOverlap > 0;
     }
 
@@ -1644,13 +1709,23 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
             : 0
         : 0) + factoidPersonFallback;
 
-    // Distinctive non-location entity-name match (e.g. `"Bestia"` in `"Bestia Los Angeles"`)
-    const distinctiveOverlap = distinctiveTokens.length > 0 ? tokenOverlapRatio(distinctiveTokens, cand.name) : 0;
+    // Distinctive non-location entity-name match (e.g. `"Bestia"` in `"Bestia Los Angeles"`).
+    // On graph-verified qualifier queries (`"jazz bands"`, `"sci-fi movies"`, `"italian restaurants"`),
+    // do NOT reward literal qualifier words in titles (`"Original Dixieland Jazz Band"`) over
+    // canonical graph-edge members whose names don't repeat the genre word (`"Weather Report"`).
+    const distinctiveOverlap =
+      hasQualifierGql && gqlQualifierHitIds.size > 0
+        ? 0
+        : distinctiveTokens.length > 0
+          ? tokenOverlapRatio(distinctiveTokens, cand.name)
+          : 0;
     cand.distinctiveOverlap = distinctiveOverlap;
     const exactDistinctive =
-      distinctiveKey.length >= 3 && (titleKey === distinctiveKey || titleKey.startsWith(`${distinctiveKey} `))
-        ? 1.0
-        : 0;
+      hasQualifierGql && gqlQualifierHitIds.size > 0
+        ? 0
+        : distinctiveKey.length >= 3 && (titleKey === distinctiveKey || titleKey.startsWith(`${distinctiveKey} `))
+          ? 1.0
+          : 0;
 
     // Multi-wave convex fusion + server-side cross-encoder rerank score
     const baseRetrieval =
@@ -1774,15 +1849,18 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     const affinityBonus =
       targetAffinitySpaces.size > 0 && matchesAnySpace({ spaceIds: spaceList }, targetAffinitySpaces) ? 0.1 : 0;
 
-    // Relevance-gated calibrated static prior (popularity + cross-space reach + card richness)
+    // Relevance-gated calibrated static prior (popularity + universal `score` + cross-space reach + card richness)
     const { staticPrior } = computeCalibratedStaticPrior({
       authorityViews: cand.popularity,
+      normalizedScore: cand.normalizedScore,
       spaceCount: spaceList.length,
       description: cand.description,
       imageUrl: cand.imageUrl,
       types: cand.types,
       matchedGraphEdge: cand.sources.has('gql'),
     });
+    const mediaQualityBonus =
+      rerankPlan !== 'entity_lookup' && cand.imageUrl ? (cand.matchedGraphQualifier ? 0.24 : 0.14) : 0;
     const relevanceGate = Math.min(
       1,
       Math.max(
@@ -1858,6 +1936,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
       sportConflictPenalty +
       affinityBonus +
       priorBoost +
+      mediaQualityBonus +
       headlinePenalty +
       metaListPenalty +
       spaceEntityPenalty +
@@ -1919,16 +1998,20 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
         strongLocFull.length >= Math.min(3, limit)
           ? [...strongLocFull, ...tierFull.filter(c => !c.matchesStrongLocation)]
           : tierFull;
-      // Within full-constraint matches, prefer qualifier-aligned candidates ahead of generic
-      // in-city hits when explicit qualifiers (`"Korean barbecue"`, `"tacos"`) were requested.
+      // Within full-constraint matches, prefer graph-verified qualifier edges (`Genre = Jazz`)
+      // ahead of literal-title-only hits, and qualifier-aligned candidates ahead of generic hits.
+      const tierGraphQual =
+        hasQualifierGql && gqlQualifierHitIds.size > 0 ? baseFull.filter(c => c.matchedGraphQualifier) : [];
       const tierQualified =
-        qualifierExpanded.length > 0
-          ? baseFull.filter(
-              c =>
-                (c.matchesQualifier || c.rerankScore >= 0.45) &&
-                !isDescriptionAsTitleStub(c.name, c.description, c.popularity),
-            )
-          : [];
+        tierGraphQual.length > 0
+          ? tierGraphQual
+          : qualifierExpanded.length > 0
+            ? baseFull.filter(
+                c =>
+                  (c.matchesQualifier || c.rerankScore >= 0.45) &&
+                  !isDescriptionAsTitleStub(c.name, c.description, c.popularity),
+              )
+            : [];
       const tierQualIds = new Set(tierQualified.map(c => c.id));
       const orderedFull =
         tierQualified.length > 0 ? [...tierQualified, ...baseFull.filter(c => !tierQualIds.has(c.id))] : baseFull;
