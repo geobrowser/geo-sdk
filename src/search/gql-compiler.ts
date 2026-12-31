@@ -287,7 +287,7 @@ export function compileSearchIntentToGql(opts: {
   const typeHex = escapeIdent(targetType.id);
   if (!typeHex) return [];
 
-  const authProp = targetType.authorityPropId ?? P.wikipediaViews;
+  const authProp = targetType.authorityPropId ?? P.score ?? P.wikipediaViews;
   const rawProps = [...opts.projectedProps];
   if (authProp && isValidHexId(authProp)) {
     const normAuth = normalizeHexId(authProp);
@@ -675,7 +675,7 @@ export function compileFactoidToGql(opts: {
   const edges = [...new Set(expandedEdges.map(escapeIdent).filter(Boolean))].slice(0, maxEdges);
   if (edges.length === 0) return [];
 
-  const props = [SYS.Name, SYS.Description, GEO.Image, SECONDARY_COVER_ID, P.wikipediaViews]
+  const props = [SYS.Name, SYS.Description, GEO.Image, SECONDARY_COVER_ID, P.score, P.wikipediaViews]
     .filter((x): x is string => Boolean(x))
     .map(escapeIdent)
     .filter(Boolean);
@@ -747,7 +747,7 @@ export function compileRoleScanToGql(opts: {
   const typeHex = escapeIdent(opts.roleType.id);
   if (!typeHex || opts.stems.length === 0) return null;
 
-  const props = [SYS.Name, SYS.Description, GEO.Image, SECONDARY_COVER_ID, P.wikipediaViews]
+  const props = [SYS.Name, SYS.Description, GEO.Image, SECONDARY_COVER_ID, P.score, P.wikipediaViews]
     .filter((x): x is string => Boolean(x))
     .map(escapeIdent)
     .filter(Boolean);
@@ -761,7 +761,8 @@ export function compileRoleScanToGql(opts: {
   });
 
   const returnCols = ['n AS entityId', ...props.map((p, i) => `n.\`${p}\` AS p${String(i).padStart(2, '0')}`)];
-  const orderClause = P.wikipediaViews ? ` ORDER BY n.\`${escapeIdent(P.wikipediaViews)}\` DESC` : '';
+  const orderAuth = P.score ?? P.wikipediaViews;
+  const orderClause = orderAuth ? ` ORDER BY n.\`${escapeIdent(orderAuth)}\` DESC` : '';
   const limit = Math.max(5, Math.min(40, opts.limit ?? 24));
 
   return {
@@ -782,7 +783,7 @@ export function compileAuthorityScanToGql(opts: {
 }): CompiledGqlSearchPlan | null {
   const { targetType, ontology } = opts;
   const typeHex = escapeIdent(targetType.id);
-  const authProp = targetType.authorityPropId ?? ontology.propIds.wikipediaViews;
+  const authProp = targetType.authorityPropId ?? ontology.propIds.score ?? ontology.propIds.wikipediaViews;
   const authHex = authProp ? escapeIdent(authProp) : '';
   if (!typeHex || !authHex) return null;
 

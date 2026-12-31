@@ -51,6 +51,7 @@ export interface OntologyPropertyMap {
   readonly designer: string | null;
   readonly composer: string | null;
   readonly founder: string | null;
+  readonly score: string | null;
   readonly wikipediaViews: string | null;
   readonly averageRating: string | null;
   readonly michelinStars: string | null;
@@ -222,6 +223,7 @@ export function buildDynamicOntologyIndex(seed: OntologySeed): DynamicOntologyIn
     }
   }
 
+  const scoreProp = safeNormHex(seed.propIds.score);
   const wikiViewsProp = safeNormHex(seed.propIds.wikipediaViews);
   const typesById = new Map<string, IndexedOntologyType>();
   const typesByPhrase = new Map<string, IndexedOntologyType[]>();
@@ -260,7 +262,7 @@ export function buildDynamicOntologyIndex(seed: OntologySeed): DynamicOntologyIn
 
     const spaceIds = collectBreadthFirstSpaces(appIds);
     const primarySpaceIds = collectBreadthFirstSpaces(primaryAppIds);
-    let authorityPropId: string | null = wikiViewsProp;
+    let authorityPropId: string | null = scoreProp ?? wikiViewsProp;
     if (raw.orderPropCounts.size > 0) {
       const sortedOrders = [...raw.orderPropCounts.entries()].sort((a, b) => b[1] - a[1]);
       authorityPropId = sortedOrders[0]![0];
@@ -325,6 +327,7 @@ export function buildDynamicOntologyIndex(seed: OntologySeed): DynamicOntologyIn
       designer: safeNormHex(p.designer),
       composer: safeNormHex(p.composer),
       founder: safeNormHex(p.founder),
+      score: scoreProp,
       wikipediaViews: wikiViewsProp,
       averageRating: safeNormHex(p.averageRating),
       michelinStars: safeNormHex(p.michelinStars),
@@ -1003,7 +1006,7 @@ export function reconcileTypesWithLiveOntology(opts: {
       primarySpaceIds: primarySpaces,
       appIds: base?.appIds ?? [],
       primaryAppIds: base?.primaryAppIds ?? [],
-      authorityPropId: base?.authorityPropId ?? ontology.propIds.wikipediaViews,
+      authorityPropId: base?.authorityPropId ?? ontology.propIds.score ?? ontology.propIds.wikipediaViews,
     };
   };
 

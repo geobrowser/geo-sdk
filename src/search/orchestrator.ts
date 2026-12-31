@@ -180,6 +180,7 @@ export function buildOntologyIndexFromLiveGraph(graph: LiveOntologyGraph): Dynam
     designer: lookupOntologyPropertyId(graph, 'designer') ?? undefined,
     composer: lookupOntologyPropertyId(graph, 'composer') ?? undefined,
     founder: lookupOntologyPropertyId(graph, 'founder', 'founded by') ?? undefined,
+    score: lookupOntologyPropertyId(graph, 'score') ?? undefined,
     wikipediaViews: lookupOntologyPropertyId(graph, 'wikipedia views', 'page views', 'views') ?? undefined,
     averageRating: lookupOntologyPropertyId(graph, 'average rating', 'rating') ?? undefined,
     michelinStars: lookupOntologyPropertyId(graph, 'michelin stars') ?? undefined,
