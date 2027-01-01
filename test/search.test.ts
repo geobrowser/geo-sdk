@@ -2990,4 +2990,41 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
     expect(sawBrandSpaces).toContain(fashionHousesSpace);
     expect(fashionRes.results.slice(0, 2).map(r => r.name)).toEqual(['Calvin Klein', 'Gucci']);
   });
+
+  test('queryRelaySemanticSearch enables fuzzy by default on bm25 and hybrid and honors fuzzy: false', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const mockFetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      sent.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+      return new Response(JSON.stringify({ results: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    await queryRelaySemanticSearch({
+      query: 'resturants in parsi',
+      mode: 'bm25',
+      relayOrigin: 'https://relay.example.test',
+      fetchImpl: mockFetch,
+    });
+    await queryRelaySemanticSearch({
+      query: 'resturants in parsi',
+      mode: 'hybrid',
+      relayOrigin: 'https://relay.example.test',
+      fetchImpl: mockFetch,
+    });
+    await queryRelaySemanticSearch({
+      query: 'Paris',
+      mode: 'bm25',
+      fuzzy: false,
+      relayOrigin: 'https://relay.example.test',
+      fetchImpl: mockFetch,
+    });
+
+    expect(sent.map(b => ({ mode: b.mode, fuzzy: b.fuzzy }))).toEqual([
+      { mode: 'bm25', fuzzy: true },
+      { mode: 'hybrid', fuzzy: true },
+      { mode: 'bm25', fuzzy: false },
+    ]);
+  });
 });

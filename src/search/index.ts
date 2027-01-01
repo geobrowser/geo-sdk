@@ -115,6 +115,8 @@ export async function queryRelaySemanticSearch(opts: {
   readonly suppressHeadlines?: boolean;
   /** Request server-side top-24 `voyage-rerank-2.5-lite` cross-encoder reranking on Relay. */
   readonly rerank?: boolean;
+  /** Enable OSA Damerau-Levenshtein lexical fuzzy expansion on `bm25` and `hybrid` (default: `true`). */
+  readonly fuzzy?: boolean;
   readonly limit?: number;
   readonly typeId?: string;
   /** Optional multi-type filter (e.g. live Ontology subtype closure, up to 32 IDs). */
@@ -264,11 +266,11 @@ export async function queryRelaySemanticSearch(opts: {
       ...(opts.mode === 'hybrid'
         ? {
             prefix: !/\s/.test(query),
-            fuzzy: false,
+            fuzzy: opts.fuzzy ?? true,
             tiePrior: true,
           }
         : opts.mode === 'bm25'
-          ? { prefix: !/\s/.test(query), fuzzy: false, tiePrior: true }
+          ? { prefix: !/\s/.test(query), fuzzy: opts.fuzzy ?? true, tiePrior: true }
           : opts.mode === 'typeahead'
             ? { tiePrior: true }
             : {}),

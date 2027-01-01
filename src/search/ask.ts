@@ -193,6 +193,7 @@ export async function askKnowledgeGraph(req: AskRequest): Promise<AskResponse> {
             query: question,
             mode: 'hybrid',
             fusion: 'dbsf',
+            fuzzy: true,
             hydrate: 'card',
             limit: req.limit ?? 20,
             ...(req.scope ? { scope: req.scope } : {}),
