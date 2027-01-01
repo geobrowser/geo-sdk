@@ -24,7 +24,6 @@ import { queryRelaySemanticSearch, type RelaySemanticHit } from './index.js';
 import {
   CONTINENT_MEMBER_COUNTRIES,
   COUNTRY_TO_DEMONYM,
-  compactAlphaNumKey,
   expandLocationAdminVariants,
   expandPlaceSpellingVariants,
   expandQualifierMorphology,
@@ -67,6 +66,7 @@ import {
   matchesAnySpace,
   normalizeHomogeneousChannels,
   type ScoreKind,
+  scoreEntityTitleMatch,
   selectCoherentComparePair,
 } from './scorer.js';
 import { selectRelevantSpaces, selectTraversalSpaces } from './space-router.js';
@@ -673,12 +673,31 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
       }),
     ]);
     fastPathTypeaheadHits = [...bm25Fast, ...typeaheadFast];
-    const normKey = canonicalTitleKey(normalizedQuery);
-    const hasExactCanonical = fastPathTypeaheadHits.slice(0, 12).some(h => {
-      const hk = canonicalTitleKey(h.name);
-      return hk === normKey && !isSentenceLikeHeadline(h.name, h.types);
-    });
-    if (hasExactCanonical && fastPathTypeaheadHits.length >= Math.min(3, limit)) {
+    // Only skip the semantic/hybrid wave when we already have a strict verbatim exact match
+    // (`isStrictExact`, excluding symbol-prefixed `$Trump`) that is NOT outclassed in authority by
+    // any concise whole-word entity match in `typeahead` (`Donald Trump`, `Michelle Obama`,
+    // `Albert Einstein`, `Goldman Sachs`, `Berkshire Hathaway`) and is not a `pop = 0` stub in a
+    // popularity-bearing result set.
+    let hasStrictExact = false;
+    let bestStrictExactPop = 0;
+    let bestConciseOtherPop = 0;
+    let maxAnyPop = 0;
+    for (const h of fastPathTypeaheadHits) {
+      if (isSentenceLikeHeadline(h.name, h.types)) continue;
+      const m = scoreEntityTitleMatch(normalizedQuery, h.name);
+      const pop = h.popularity ?? 0;
+      const effectivePop = pop > 100 ? pop : pop >= 60 ? 500_000 : pop > 0 ? pop : 0;
+      if (effectivePop > maxAnyPop) maxAnyPop = effectivePop;
+      if (m.isStrictExact) {
+        hasStrictExact = true;
+        if (effectivePop > bestStrictExactPop) bestStrictExactPop = effectivePop;
+      } else if (m.isCanonicalConcise) {
+        if (effectivePop > bestConciseOtherPop) bestConciseOtherPop = effectivePop;
+      }
+    }
+    const exactOutclassed =
+      bestConciseOtherPop > bestStrictExactPop || (bestStrictExactPop === 0 && maxAnyPop > 0);
+    if (hasStrictExact && !exactOutclassed && fastPathTypeaheadHits.length >= Math.min(3, limit)) {
       fastPathSatisfied = true;
     }
   }
@@ -1504,7 +1523,6 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
   for (const h of gqlHits) absorb(h, 'gql', gqlNorm.get(h.id) ?? 0);
 
   const queryKey = canonicalTitleKey(normalizedQuery);
-  const queryCompact = compactAlphaNumKey(normalizedQuery);
   const queryTokens = queryKey.split(' ').filter(t => t.length >= 2);
   const allowHeadlines = NEWS_CLAIM_QUERY_RE.test(normalizedQuery);
   const allowSpaceEntities = SPACE_QUERY_RE.test(normalizedQuery);
@@ -1521,8 +1539,8 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     const isOnlyTaxonomy =
       cand.types.length > 0 && cand.types.every(t => SECONDARY_TAXONOMY_TYPES.has(t.name.trim().toLowerCase()));
     if (isOnlyTaxonomy) continue;
-    const tk = canonicalTitleKey(cand.name);
-    if (tk === queryKey && (cand.popularity >= 500_000 || cand.spaceIds.size >= 3)) {
+    const tm = scoreEntityTitleMatch(normalizedQuery, cand.name);
+    if (tm.isCanonicalConcise && (cand.popularity >= 500_000 || cand.spaceIds.size >= 3)) {
       hasHighPopNonSpaceExact = true;
       break;
     }
@@ -1610,26 +1628,12 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
   const scored: CandidateAccumulator[] = [];
   for (const cand of byId.values()) {
     const titleKey = canonicalTitleKey(cand.name);
-    const candCompact = compactAlphaNumKey(cand.name);
-    const compactExact = queryCompact.length >= 4 && candCompact === queryCompact;
-    const compactShortPrefix =
-      !compactExact &&
-      queryCompact.length >= 4 &&
-      candCompact.startsWith(queryCompact) &&
-      candCompact.length <= queryCompact.length + 8;
-    const compactPrefix =
-      !compactExact && !compactShortPrefix && queryCompact.length >= 4 && candCompact.startsWith(queryCompact);
     const isMetaListStub =
       !allowMetaLists && (META_LIST_TITLE_RE.test(cand.name) || WIKIMEDIA_STUB_DESC_RE.test(cand.description ?? ''));
-    const exactTitle = isMetaListStub
-      ? 0
-      : titleKey === queryKey || compactExact
-        ? 1.0
-        : compactShortPrefix
-          ? Math.max(0.68, 0.9 - 0.025 * (candCompact.length - queryCompact.length))
-          : titleKey.startsWith(queryKey) || compactPrefix
-            ? 0.52
-            : 0;
+    const titleMatch = isMetaListStub
+      ? { score: 0, isStrictExact: false, isCanonicalConcise: false, isWholeWordMatch: false, extraCoreWords: 99 }
+      : scoreEntityTitleMatch(normalizedQuery, cand.name);
+    const exactTitle = titleMatch.score;
     const creatorHubMentions = creatorHubCounts.get(titleKey) ?? 0;
     const creatorHubBonus =
       rerankPlan === 'entity_lookup' && exactTitle >= 0.5 && creatorHubMentions > 0
@@ -1637,7 +1641,7 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
         : 0;
     const titleWords = titleKey ? titleKey.split(' ').length : 0;
     const concisenessBonus =
-      rerankPlan === 'entity_lookup' && exactTitle >= 0.5 && queryTokens.length <= 2
+      rerankPlan === 'entity_lookup' && titleMatch.isWholeWordMatch && exactTitle >= 0.5 && queryTokens.length <= 2
         ? titleWords <= queryTokens.length + 2
           ? 0.18
           : titleWords >= queryTokens.length + 4
@@ -1749,8 +1753,14 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
     const exactDistinctive =
       hasQualifierGql && gqlQualifierHitIds.size > 0
         ? 0
-        : distinctiveKey.length >= 3 && (titleKey === distinctiveKey || titleKey.startsWith(`${distinctiveKey} `))
-          ? 1.0
+        : distinctiveKey !== queryKey && distinctiveKey.length >= 3
+          ? (() => {
+              const dm = isMetaListStub ? null : scoreEntityTitleMatch(distinctiveKey, cand.name);
+              if (!dm || !dm.isWholeWordMatch) return 0;
+              if (dm.score >= 0.9) return 1.0;
+              if (dm.isCanonicalConcise) return dm.score;
+              return dm.score >= 0.5 ? 0.5 : 0;
+            })()
           : 0;
 
     // Multi-wave convex fusion + server-side cross-encoder rerank score
@@ -1906,8 +1916,8 @@ export async function smartSearch(opts: SmartSearchOptions): Promise<SmartSearch
         ? 0.14
         : intent.sortIntent === 'underrated'
           ? 0.08
-          : exactTitle >= 1.0 && rerankPlan === 'entity_lookup'
-            ? 0.62
+          : rerankPlan === 'entity_lookup' && titleMatch.isCanonicalConcise
+            ? 0.95
             : 0.28;
     const priorBoost = priorWeight * relevanceGate * staticPrior;
 

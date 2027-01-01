@@ -3027,4 +3027,188 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
       { mode: 'bm25', fuzzy: false },
     ]);
   });
+
+  test('generalized entity lookup ranks canonical people, companies, compounds, and exact matches by specificity + authority', async () => {
+    const { scoreEntityTitleMatch } = await import('../src/search/scorer.js');
+
+    // Domain-agnostic title geometry: strict exact > legal-suffix/article exact > word-boundary compound
+    // > concise +1-word leading/trailing whole-word match > longer phrases > non-word-boundary prefix
+    expect(scoreEntityTitleMatch('paris', 'Paris').isStrictExact).toBe(true);
+    expect(scoreEntityTitleMatch('paris', 'Paris').score).toBe(1.0);
+    expect(scoreEntityTitleMatch('trump', '$Trump').isStrictExact).toBe(false);
+    expect(scoreEntityTitleMatch('trump', '$Trump').score).toBeLessThan(1.0);
+    expect(scoreEntityTitleMatch('$trump', '$Trump').isStrictExact).toBe(true);
+    expect(scoreEntityTitleMatch('nvidia', 'Nvidia Corp').score).toBeGreaterThanOrEqual(0.95);
+    expect(scoreEntityTitleMatch('boeing', 'The Boeing Company').score).toBeGreaterThanOrEqual(0.95);
+    expect(scoreEntityTitleMatch('wutang', 'Wu-Tang Clan').score).toBeGreaterThanOrEqual(0.85);
+    expect(scoreEntityTitleMatch('trump', 'Donald Trump').score).toBe(
+      scoreEntityTitleMatch('goldman', 'Goldman Sachs Group Inc.').score,
+    );
+    expect(scoreEntityTitleMatch('trump', 'Donald J. Trump').score).toBe(
+      scoreEntityTitleMatch('trump', 'Donald Trump').score,
+    );
+    expect(scoreEntityTitleMatch('trump', 'Donald Trump').score).toBeGreaterThan(
+      scoreEntityTitleMatch('trump', 'Trump Gold Card').score,
+    );
+    expect(scoreEntityTitleMatch('trump', 'Trump Gold Card').score).toBeGreaterThan(
+      scoreEntityTitleMatch('trump', 'Trumpf').score,
+    );
+
+    // End-to-end smartSearch: "trump" must NOT short-circuit on low-authority exact matches, and must
+    // surface Donald Trump #1 above $Trump, Trump (video game player), Trumpf, Trump Gold Card, and Books.
+    const seenModes: string[] = [];
+    const trumpRes = await smartSearch({
+      query: 'trump',
+      relayOrigin: 'https://relay.example.test',
+      limit: 6,
+      fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('/v1/ontology')) {
+          return new Response(JSON.stringify({ types: [], properties: [] }), { status: 200 });
+        }
+        const body = JSON.parse(String(init?.body ?? '{}')) as { mode?: string };
+        seenModes.push(body.mode ?? '');
+        if (body.mode === 'bm25') {
+          return new Response(
+            JSON.stringify({
+              results: [
+                {
+                  id: '10000000000040008000000000000001',
+                  spaceId: 'cbe4d8e2000040008000000000000001',
+                  spaceName: 'Open Library Notable Works',
+                  name: 'Trump',
+                  description: 'Book titled Trump.',
+                  typeIds: ['11111111111141118111111111111111'],
+                  typeNames: ['Book'],
+                  popularity: 0,
+                  score: 313.27,
+                },
+                {
+                  id: '10000000000040008000000000000002',
+                  spaceId: '7c57f98a000040008000000000000002',
+                  spaceName: 'Wikidata Culture Slice',
+                  name: '$Trump',
+                  description: 'cryptocurrency token bearing the image of Donald Trump',
+                  typeIds: ['11111111111141118111111111111111'],
+                  typeNames: ['Book'],
+                  popularity: 170560,
+                  score: 313.27,
+                },
+                {
+                  id: '10000000000040008000000000000003',
+                  spaceId: '5d78d204000040008000000000000003',
+                  spaceName: 'Notable People (Wikidata)',
+                  name: 'Trump',
+                  description: 'American professional video game player',
+                  typeIds: ['22222222222242228222222222222222'],
+                  typeNames: ['Person'],
+                  popularity: 17773,
+                  score: 313.27,
+                },
+                {
+                  id: '10000000000040008000000000000004',
+                  spaceId: '44444444000040008000000000000004',
+                  spaceName: 'Manufacturing',
+                  name: 'Trumpf',
+                  description: 'German family-owned industrial laser manufacturer.',
+                  imageUrl: 'https://f.geobrowser.io/5555555555555555555555555555555555555555555555555555555555555555',
+                  typeIds: ['33333333333343338333333333333333'],
+                  typeNames: ['Company'],
+                  popularity: 120000,
+                  score: 280.0,
+                },
+                {
+                  id: '10000000000040008000000000000005',
+                  spaceId: '7c57f98a000040008000000000000002',
+                  spaceName: 'Wikidata Culture Slice',
+                  name: 'Trump Gold Card',
+                  description: 'type of US residency permit',
+                  typeIds: ['11111111111141118111111111111111'],
+                  typeNames: ['Book'],
+                  popularity: 80000,
+                  score: 260.0,
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                id: '10000000000040008000000000000099',
+                spaceId: '3f263c98000040008000000000000099',
+                spaceName: 'People',
+                name: 'Donald Trump',
+                description: '45th and 47th President of the United States and American businessman.',
+                imageUrl: 'https://f.geobrowser.io/6666666666666666666666666666666666666666666666666666666666666666',
+                typeIds: ['22222222222242228222222222222222'],
+                typeNames: ['Person'],
+                popularity: 17656197,
+                score: 1.15,
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }) as typeof fetch,
+    });
+    expect(seenModes).toContain('hybrid');
+    expect(trumpRes.results[0]?.name).toBe('Donald Trump');
+
+    // End-to-end smartSearch for a company short-name lookup ("goldman" -> Goldman Sachs over Goldman [Shop, pop=0])
+    const goldmanRes = await smartSearch({
+      query: 'goldman',
+      relayOrigin: 'https://relay.example.test',
+      limit: 5,
+      fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('/v1/ontology')) {
+          return new Response(JSON.stringify({ types: [], properties: [] }), { status: 200 });
+        }
+        const body = JSON.parse(String(init?.body ?? '{}')) as { mode?: string };
+        if (body.mode === 'bm25') {
+          return new Response(
+            JSON.stringify({
+              results: [
+                {
+                  id: '20000000000040008000000000000001',
+                  spaceId: 'ac75b4f3000040008000000000000001',
+                  spaceName: 'Places',
+                  name: 'Goldman',
+                  description: '',
+                  typeIds: ['44444444444444448444444444444444'],
+                  typeNames: ['Shop'],
+                  popularity: 0,
+                  score: 200.0,
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                id: '20000000000040008000000000000002',
+                spaceId: '55555555000040008000000000000002',
+                spaceName: 'Companies',
+                name: 'Goldman Sachs Group Inc.',
+                description: 'American multinational investment bank and financial services company.',
+                imageUrl: 'https://f.geobrowser.io/7777777777777777777777777777777777777777777777777777777777777777',
+                typeIds: ['33333333333343338333333333333333'],
+                typeNames: ['Company'],
+                popularity: 856689,
+                score: 1.05,
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }) as typeof fetch,
+    });
+    expect(goldmanRes.results[0]?.name).toBe('Goldman Sachs Group Inc.');
+  });
 });

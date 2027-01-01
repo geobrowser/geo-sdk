@@ -10,7 +10,7 @@
  */
 
 import { isValidHexId, normalizeHexId } from '../relay/identity.js';
-import { foldDiacritics, normalizePhrase, tokenize } from './lexicon.js';
+import { compactAlphaNumKey, foldDiacritics, normalizePhrase, tokenize } from './lexicon.js';
 import { isSubtypeOrSame, type LiveOntologyGraph } from './ontology.js';
 import type { SearchExecutionPlan } from './plan-ir.js';
 
@@ -519,8 +519,8 @@ export function computeCalibratedStaticPrior(opts: {
   let authorityDampFactor = 1.0;
   if (opts.isThinImportStub) authorityDampFactor = 0.3;
   else if (!hasAnyDesc && !hasImage) authorityDampFactor = 0.38;
-  else if (!hasRichDesc && !hasImage) authorityDampFactor = 0.58;
-  else if (!hasRichDesc || !hasImage) authorityDampFactor = 0.82;
+  else if (!hasRichDesc && !hasImage) authorityDampFactor = 0.64;
+  else if (!hasRichDesc || !hasImage) authorityDampFactor = 0.92;
 
   const views = Number.isFinite(opts.authorityViews) && opts.authorityViews > 0 ? opts.authorityViews : 0;
   const logSat = Math.min(1, Math.log10(views + 1) / 7.5);
@@ -532,7 +532,7 @@ export function computeCalibratedStaticPrior(opts: {
   const baseAuthority = spaceReach > 0 ? Math.max(calibratedViews, 0.72 * spaceReach) : calibratedViews;
   const combinedAuthority =
     spaceReach > 0 ? Math.min(1, baseAuthority + 0.16 * spaceReach * (1 - baseAuthority)) : calibratedViews;
-  const staticPrior = Math.max(0, Math.min(1, 0.62 * combinedAuthority + 0.38 * completeness));
+  const staticPrior = Math.max(0, Math.min(1, 0.74 * combinedAuthority + 0.26 * completeness));
   return { staticPrior, completeness, authorityDampFactor };
 }
 
@@ -699,4 +699,243 @@ export function selectCoherentComparePair<
     }
   }
   return bestPair;
+}
+
+const CORPORATE_LEGAL_SUFFIXES = new Set([
+  'inc',
+  'incorporated',
+  'corp',
+  'corporation',
+  'co',
+  'company',
+  'ltd',
+  'limited',
+  'llc',
+  'llp',
+  'lp',
+  'plc',
+  'ag',
+  'sa',
+  'nv',
+  'se',
+  'gmbh',
+  'group',
+  'holdings',
+  'holding',
+]);
+
+const LEADING_SYMBOL_RE = /^[$#@+]+/;
+
+export interface EntityTitleMatch {
+  /** Generalized lexical specificity score in `[0, 1]`, symmetric across leading/trailing tokens. */
+  readonly score: number;
+  /** True only for strict verbatim exact title equality (no stripped leading `$`/`#`/`@` symbol). */
+  readonly isStrictExact: boolean;
+  /** True for canonical concise entity matches (exact, legal-suffix exact, compound, or +1-word whole-token match). */
+  readonly isCanonicalConcise: boolean;
+  /** True when every query token appears as a complete whole word in the candidate title. */
+  readonly isWholeWordMatch: boolean;
+  /** Substantive extra words in the core title beyond the query tokens. */
+  readonly extraCoreWords: number;
+}
+
+/**
+ * Generalized, domain-agnostic entity title matcher for people, companies, places, works, and orgs:
+ *   - Strict verbatim exact (`"Paris"`, `"Bitcoin"`, `"NVIDIA"`): `1.0`
+ *   - Core-canonical exact after stripping leading `"the"` / corporate legal suffixes (`"Nvidia Corp"`,
+ *     `"The Boeing Company"`, `"The Beatles"`) or exact compound (`"jpmorgan"` -> `"J.P. Morgan"`): `0.95`
+ *   - Word-boundary compound prefix (`"wutang"` -> `"Wu-Tang Clan"`): `0.88`
+ *   - Symbol-prefixed exact (`"$Trump"` for `"trump"`) or concise `+1`-word whole-token core match
+ *     whether leading (`"Goldman Sachs"`, `"Berkshire Hathaway"`) or trailing (`"Donald Trump"`,
+ *     `"Barack Obama"`, `"Albert Einstein"`, `"Elon Musk"`, `"Jeff Bezos"`): `0.78`
+ *   - 3-word (`+2`) whole-token match (`"Trump Gold Card"`, `"Trump World Tower"`): `0.54` / `0.46`
+ *   - Longer whole-word phrase (`>= +3` words): `0.32` / `0.22`
+ *   - Non-word-boundary prefix (`"trump"` -> `"Trumpf"`): `0.18` (never beats a whole-word match)
+ */
+export function scoreEntityTitleMatch(query: string, candidateName: string): EntityTitleMatch {
+  const queryKey = canonicalTitleKey(query);
+  const titleKey = canonicalTitleKey(candidateName);
+  if (!queryKey || !titleKey) {
+    return {
+      score: 0,
+      isStrictExact: false,
+      isCanonicalConcise: false,
+      isWholeWordMatch: false,
+      extraCoreWords: 99,
+    };
+  }
+  const queryTokens = queryKey.split(' ').filter(Boolean);
+  const titleTokens = titleKey.split(' ').filter(Boolean);
+  const queryTokenSet = new Set(queryTokens);
+
+  const rawQ = foldDiacritics(query).trim().toLowerCase();
+  const rawC = foldDiacritics(candidateName).trim().toLowerCase();
+  const leadingSymbolMismatch = LEADING_SYMBOL_RE.test(rawC) && !LEADING_SYMBOL_RE.test(rawQ);
+
+  // Build core title tokens by stripping optional leading "the" and trailing corporate designators
+  // only when the query itself does not ask for them and at least one core token remains.
+  let start = 0;
+  let end = titleTokens.length;
+  if (end - start > 1 && titleTokens[start] === 'the' && !queryTokenSet.has('the')) {
+    start++;
+  }
+  while (end - start > 1) {
+    const tail = titleTokens[end - 1]!;
+    if (CORPORATE_LEGAL_SUFFIXES.has(tail) && !queryTokenSet.has(tail)) {
+      end--;
+    } else {
+      break;
+    }
+  }
+  const coreTokens = titleTokens.slice(start, end);
+  const coreKey = coreTokens.join(' ');
+
+  if (titleKey === queryKey) {
+    if (!leadingSymbolMismatch) {
+      return {
+        score: 1.0,
+        isStrictExact: true,
+        isCanonicalConcise: true,
+        isWholeWordMatch: true,
+        extraCoreWords: 0,
+      };
+    }
+    return {
+      score: 0.78,
+      isStrictExact: false,
+      isCanonicalConcise: true,
+      isWholeWordMatch: true,
+      extraCoreWords: 0,
+    };
+  }
+
+  const queryCompact = compactAlphaNumKey(query);
+  const candCompact = compactAlphaNumKey(candidateName);
+  const coreCompact = coreTokens.join('');
+
+  if (coreKey === queryKey || (queryCompact.length >= 4 && (candCompact === queryCompact || coreCompact === queryCompact))) {
+    return {
+      score: 0.95,
+      isStrictExact: false,
+      isCanonicalConcise: true,
+      isWholeWordMatch: true,
+      extraCoreWords: 0,
+    };
+  }
+
+  // Word-boundary compound prefix (`"wutang"` == `"wu" + "tang"` in `"Wu-Tang Clan"`),
+  // explicitly NOT non-word-boundary prefixes like `"trump"` inside `"Trumpf"`.
+  if (queryCompact.length >= 4 && queryTokens.length === 1 && titleTokens.length >= 2) {
+    let acc = titleTokens[0]!;
+    for (let i = 1; i < titleTokens.length; i++) {
+      acc += titleTokens[i]!;
+      if (acc === queryCompact) {
+        const remaining = titleTokens.length - (i + 1);
+        return {
+          score: remaining <= 2 ? 0.88 : 0.72,
+          isStrictExact: false,
+          isCanonicalConcise: remaining <= 2,
+          isWholeWordMatch: true,
+          extraCoreWords: remaining,
+        };
+      }
+      if (acc.length >= queryCompact.length) break;
+    }
+  }
+
+  // Check whole-word contiguous span in coreTokens (symmetric for leading AND trailing tokens:
+  // `"Goldman Sachs"`, `"Berkshire Hathaway"`, `"Donald Trump"`, `"Barack Obama"`, `"Albert Einstein"`).
+  const qLen = queryTokens.length;
+  let spanIdx = -1;
+  if (qLen <= coreTokens.length) {
+    for (let i = 0; i <= coreTokens.length - qLen; i++) {
+      let ok = true;
+      for (let j = 0; j < qLen; j++) {
+        if (coreTokens[i + j] !== queryTokens[j]) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) {
+        spanIdx = i;
+        break;
+      }
+    }
+  }
+
+  if (spanIdx >= 0) {
+    // Count substantive extra words (ignore single-letter middle initials like "J" in "Donald J. Trump").
+    let extraCore = 0;
+    for (let i = 0; i < coreTokens.length; i++) {
+      if (i >= spanIdx && i < spanIdx + qLen) continue;
+      if (coreTokens[i]!.length >= 2) extraCore++;
+    }
+    const atEdge = spanIdx === 0 || spanIdx + qLen === coreTokens.length;
+    if (extraCore === 0) {
+      return {
+        score: 0.92,
+        isStrictExact: false,
+        isCanonicalConcise: true,
+        isWholeWordMatch: true,
+        extraCoreWords: 0,
+      };
+    }
+    if (extraCore === 1) {
+      return {
+        score: atEdge ? 0.86 : 0.74,
+        isStrictExact: false,
+        isCanonicalConcise: atEdge,
+        isWholeWordMatch: true,
+        extraCoreWords: 1,
+      };
+    }
+    if (extraCore === 2) {
+      return {
+        score: atEdge ? 0.54 : 0.46,
+        isStrictExact: false,
+        isCanonicalConcise: false,
+        isWholeWordMatch: true,
+        extraCoreWords: 2,
+      };
+    }
+    return {
+      score: spanIdx === 0 ? 0.32 : 0.22,
+      isStrictExact: false,
+      isCanonicalConcise: false,
+      isWholeWordMatch: true,
+      extraCoreWords: extraCore,
+    };
+  }
+
+  // All query tokens present as whole words in any order (e.g. "Trump, Donald").
+  const coreSet = new Set(coreTokens);
+  if (queryTokens.every(t => coreSet.has(t))) {
+    const extraCore = Math.max(0, coreTokens.length - qLen);
+    return {
+      score: extraCore <= 1 ? 0.74 : extraCore === 2 ? 0.48 : 0.24,
+      isStrictExact: false,
+      isCanonicalConcise: extraCore <= 1,
+      isWholeWordMatch: true,
+      extraCoreWords: extraCore,
+    };
+  }
+
+  // Fallback: non-word-boundary prefix (`"trump"` -> `"Trumpf"`). Strictly below whole-word matches.
+  if (titleKey.startsWith(queryKey) || (queryCompact.length >= 4 && candCompact.startsWith(queryCompact))) {
+    return {
+      score: 0.18,
+      isStrictExact: false,
+      isCanonicalConcise: false,
+      isWholeWordMatch: false,
+      extraCoreWords: Math.max(1, coreTokens.length),
+    };
+  }
+
+  return {
+    score: 0,
+    isStrictExact: false,
+    isCanonicalConcise: false,
+    isWholeWordMatch: false,
+    extraCoreWords: coreTokens.length,
+  };
 }
