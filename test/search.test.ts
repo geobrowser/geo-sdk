@@ -3154,7 +3154,8 @@ describe('@geoprotocol/geo-sdk/search GQL compiler, IR merger & scorer fixes', (
         );
       }) as typeof fetch,
     });
-    expect(seenModes).toContain('hybrid');
+    expect(seenModes).toContain('vector');
+    expect(seenModes).not.toContain('hybrid');
     expect(trumpRes.results[0]?.name).toBe('Donald Trump');
 
     // End-to-end smartSearch for a company short-name lookup ("goldman" -> Goldman Sachs over Goldman [Shop, pop=0])

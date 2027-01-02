@@ -520,10 +520,10 @@ export function computeCalibratedStaticPrior(opts: {
   if (opts.isThinImportStub) authorityDampFactor = 0.3;
   else if (!hasAnyDesc && !hasImage) authorityDampFactor = 0.38;
   else if (!hasRichDesc && !hasImage) authorityDampFactor = 0.64;
-  else if (!hasRichDesc || !hasImage) authorityDampFactor = 0.92;
+  else if (!hasRichDesc) authorityDampFactor = 0.9;
 
   const views = Number.isFinite(opts.authorityViews) && opts.authorityViews > 0 ? opts.authorityViews : 0;
-  const logSat = Math.min(1, Math.log10(views + 1) / 7.5);
+  const logSat = Math.min(1, Math.log10(views + 1) / 8.0);
   const normScore =
     typeof opts.normalizedScore === 'number' && Number.isFinite(opts.normalizedScore) && opts.normalizedScore > 0
       ? Math.min(1, opts.normalizedScore / 100)
@@ -532,7 +532,7 @@ export function computeCalibratedStaticPrior(opts: {
   const baseAuthority = spaceReach > 0 ? Math.max(calibratedViews, 0.72 * spaceReach) : calibratedViews;
   const combinedAuthority =
     spaceReach > 0 ? Math.min(1, baseAuthority + 0.16 * spaceReach * (1 - baseAuthority)) : calibratedViews;
-  const staticPrior = Math.max(0, Math.min(1, 0.74 * combinedAuthority + 0.26 * completeness));
+  const staticPrior = Math.max(0, Math.min(1, 0.8 * combinedAuthority + 0.2 * completeness));
   return { staticPrior, completeness, authorityDampFactor };
 }
 
@@ -733,6 +733,8 @@ export interface EntityTitleMatch {
   readonly isStrictExact: boolean;
   /** True for canonical concise entity matches (exact, legal-suffix exact, compound, or +1-word whole-token match). */
   readonly isCanonicalConcise: boolean;
+  /** True when a single-token partial-word query (`>= 3` chars, e.g. `"trum"`) prefixes a core word of a concise 1–2 word title. */
+  readonly isConciseWordPrefix: boolean;
   /** True when every query token appears as a complete whole word in the candidate title. */
   readonly isWholeWordMatch: boolean;
   /** Substantive extra words in the core title beyond the query tokens. */
@@ -760,6 +762,7 @@ export function scoreEntityTitleMatch(query: string, candidateName: string): Ent
       score: 0,
       isStrictExact: false,
       isCanonicalConcise: false,
+      isConciseWordPrefix: false,
       isWholeWordMatch: false,
       extraCoreWords: 99,
     };
@@ -796,6 +799,7 @@ export function scoreEntityTitleMatch(query: string, candidateName: string): Ent
         score: 1.0,
         isStrictExact: true,
         isCanonicalConcise: true,
+        isConciseWordPrefix: false,
         isWholeWordMatch: true,
         extraCoreWords: 0,
       };
@@ -804,6 +808,7 @@ export function scoreEntityTitleMatch(query: string, candidateName: string): Ent
       score: 0.78,
       isStrictExact: false,
       isCanonicalConcise: true,
+      isConciseWordPrefix: false,
       isWholeWordMatch: true,
       extraCoreWords: 0,
     };
@@ -818,6 +823,7 @@ export function scoreEntityTitleMatch(query: string, candidateName: string): Ent
       score: 0.95,
       isStrictExact: false,
       isCanonicalConcise: true,
+      isConciseWordPrefix: false,
       isWholeWordMatch: true,
       extraCoreWords: 0,
     };
@@ -835,6 +841,7 @@ export function scoreEntityTitleMatch(query: string, candidateName: string): Ent
           score: remaining <= 2 ? 0.88 : 0.72,
           isStrictExact: false,
           isCanonicalConcise: remaining <= 2,
+          isConciseWordPrefix: false,
           isWholeWordMatch: true,
           extraCoreWords: remaining,
         };
@@ -876,6 +883,7 @@ export function scoreEntityTitleMatch(query: string, candidateName: string): Ent
         score: 0.92,
         isStrictExact: false,
         isCanonicalConcise: true,
+        isConciseWordPrefix: false,
         isWholeWordMatch: true,
         extraCoreWords: 0,
       };
@@ -885,6 +893,7 @@ export function scoreEntityTitleMatch(query: string, candidateName: string): Ent
         score: atEdge ? 0.86 : 0.74,
         isStrictExact: false,
         isCanonicalConcise: atEdge,
+        isConciseWordPrefix: false,
         isWholeWordMatch: true,
         extraCoreWords: 1,
       };
@@ -894,6 +903,7 @@ export function scoreEntityTitleMatch(query: string, candidateName: string): Ent
         score: atEdge ? 0.54 : 0.46,
         isStrictExact: false,
         isCanonicalConcise: false,
+        isConciseWordPrefix: false,
         isWholeWordMatch: true,
         extraCoreWords: 2,
       };
@@ -902,6 +912,7 @@ export function scoreEntityTitleMatch(query: string, candidateName: string): Ent
       score: spanIdx === 0 ? 0.32 : 0.22,
       isStrictExact: false,
       isCanonicalConcise: false,
+      isConciseWordPrefix: false,
       isWholeWordMatch: true,
       extraCoreWords: extraCore,
     };
@@ -915,17 +926,48 @@ export function scoreEntityTitleMatch(query: string, candidateName: string): Ent
       score: extraCore <= 1 ? 0.74 : extraCore === 2 ? 0.48 : 0.24,
       isStrictExact: false,
       isCanonicalConcise: extraCore <= 1,
+      isConciseWordPrefix: false,
       isWholeWordMatch: true,
       extraCoreWords: extraCore,
     };
   }
 
-  // Fallback: non-word-boundary prefix (`"trump"` -> `"Trumpf"`). Strictly below whole-word matches.
+  // Partial-word prefix of a core word inside a concise 1–2 word entity (`"trum"` -> `"Donald Trump"`,
+  // `"Truman Capote"`; `"goldm"` -> `"Goldman Sachs"`). Strictly below whole-word matches (`0.78–1.0`)
+  // so `"trump"` never lets `"Trumpf"` outrank `"Donald Trump"`, while allowing high-authority
+  // completions to outrank `pop = 0` stubs during as-you-type partial-word search.
+  if (qLen === 1 && queryKey.length >= 3) {
+    const substantiveCore = coreTokens.filter(t => t.length >= 2);
+    const matchesWordPrefix = substantiveCore.some(t => t.startsWith(queryKey));
+    if (matchesWordPrefix && substantiveCore.length <= 2) {
+      return {
+        score: 0.36,
+        isStrictExact: false,
+        isCanonicalConcise: false,
+        isConciseWordPrefix: true,
+        isWholeWordMatch: false,
+        extraCoreWords: Math.max(0, substantiveCore.length - 1),
+      };
+    }
+    if (matchesWordPrefix) {
+      return {
+        score: 0.22,
+        isStrictExact: false,
+        isCanonicalConcise: false,
+        isConciseWordPrefix: false,
+        isWholeWordMatch: false,
+        extraCoreWords: Math.max(1, substantiveCore.length - 1),
+      };
+    }
+  }
+
+  // Fallback: non-word-boundary compact prefix. Strictly below whole-word matches.
   if (titleKey.startsWith(queryKey) || (queryCompact.length >= 4 && candCompact.startsWith(queryCompact))) {
     return {
       score: 0.18,
       isStrictExact: false,
       isCanonicalConcise: false,
+      isConciseWordPrefix: false,
       isWholeWordMatch: false,
       extraCoreWords: Math.max(1, coreTokens.length),
     };
@@ -935,6 +977,7 @@ export function scoreEntityTitleMatch(query: string, candidateName: string): Ent
     score: 0,
     isStrictExact: false,
     isCanonicalConcise: false,
+    isConciseWordPrefix: false,
     isWholeWordMatch: false,
     extraCoreWords: coreTokens.length,
   };
